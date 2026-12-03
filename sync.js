@@ -122,8 +122,14 @@ async function importAll() {
       }
       ok++
     } catch (err) {
-      log(`  ✖ ${meta.file}：${err.message}`)
-      fail++
+      // 源表脏数据是**跳过**，不是失败：没写库、保留上一份，整轮同步不该标红（2026-12-03）
+      if (err.code === 'SOURCE_DIRTY') {
+        log(`  ⚠ 已跳过 ${meta.file}（源表待修）：${err.message}`)
+        ok++
+      } else {
+        log(`  ✖ ${meta.file}：${err.message}`)
+        fail++
+      }
     }
   }
 

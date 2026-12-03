@@ -498,10 +498,13 @@ export async function importCustomerPlatformUnpaid(pool, { xlsxPath, snapshotDat
     const acc = topShare((r) => r.account_customer)
     const sp = topShare((r) => r.salesperson)
     if (acc.share >= 0.9 || sp.share >= 0.9) {
-      throw new Error(
+      const err = new Error(
         `源表疑似整列填错：${records.length} 条里「挂账客户」最多的是「${acc.name}」占 ${(acc.share * 100).toFixed(0)}%（共 ${acc.uniq} 个值）、` +
           `「业务员」最多的是「${sp.name}」占 ${(sp.share * 100).toFixed(0)}%（共 ${sp.uniq} 个值）⇒ 本次不导入，保留上一份数据`
       )
+      // 打得上的类型：调用方据此把「源表脏」当**跳过**处理，而不是让整轮同步报失败
+      err.code = 'SOURCE_DIRTY'
+      throw err
     }
   }
 

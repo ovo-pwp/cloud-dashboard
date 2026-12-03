@@ -279,6 +279,12 @@ async function importFile(tableSpec) {
     }
     return true
   } catch (importErr) {
+    // 源表脏数据（整列填成同一个值）是**跳过**，不是导入失败：
+    // 数据没写坏（保留上一份），不该把整轮同步标红（2026-12-03）
+    if (importErr.code === 'SOURCE_DIRTY') {
+      log('  ⚠ 已跳过 ' + tableSpec.outName + '（源表待修）：' + importErr.message)
+      return true
+    }
     errLog('  ✖ 导入失败 ' + tableSpec.outName + ': ' + importErr.message)
     return false
   }
