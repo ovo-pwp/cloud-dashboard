@@ -123,11 +123,13 @@
 
         <el-col :xs="24" :sm="12" :lg="6">
           <el-card shadow="hover" class="stat-card">
-            <div class="stat-label">涉及业务员</div>
-            <div class="stat-value">{{ summary.salespersonCount }}</div>
-            <div class="stat-unit">人</div>
-            <div v-if="deltas.salespersonCount" class="stat-delta is-neutral">
-              {{ deltas.salespersonCount.text }}
+            <!-- 2026-12-03 使用者「这里改成7个」：矩阵按部门汇总，卡片也跟着按部门计数，
+                 否则「10 个业务员」与 7 行部门表对不上 -->
+            <div class="stat-label">涉及部门</div>
+            <div class="stat-value">{{ summary.deptCount }}</div>
+            <div class="stat-unit">个</div>
+            <div v-if="deltas.deptCount" class="stat-delta is-neutral">
+              {{ deltas.deptCount.text }}
               <span class="delta-base">{{ prevLabel }}</span>
             </div>
           </el-card>
@@ -386,6 +388,7 @@ const summary = reactive({
   invoiceCount: 0,
   customerCount: 0,
   salespersonCount: 0,
+  deptCount: 0,
   over3m: 0,
   over3mRatio: 0,
   warnCount: 0,
@@ -693,13 +696,14 @@ const avgAmount = computed(() => {
 const deltas = computed(() => {
   const p = summary.prev
   if (!p) {
-    return { total: null, over3m: null, invoiceCount: null, salespersonCount: null, avgAmount: null }
+    return { total: null, over3m: null, invoiceCount: null, salespersonCount: null, deptCount: null, avgAmount: null }
   }
   return {
     total: delta(summary.total, p.total, { money: true }),
     over3m: delta(summary.over3m, p.over3m, { money: true }),
     invoiceCount: delta(summary.invoiceCount, p.invoiceCount, { neutral: true }),
     salespersonCount: delta(summary.salespersonCount, p.salespersonCount, { neutral: true }),
+    deptCount: delta(summary.deptCount, p.deptCount, { neutral: true }),
     avgAmount: delta(avgAmount.value, p.avgAmount, { money: true }),
   }
 })
@@ -736,7 +740,7 @@ const prevIdentical = computed(() => {
     Number(summary.total) === Number(p.total) &&
     Number(summary.over3m) === Number(p.over3m) &&
     Number(summary.invoiceCount) === Number(p.invoiceCount) &&
-    Number(summary.salespersonCount) === Number(p.salespersonCount)
+    Number(summary.deptCount) === Number(p.deptCount)
   )
 })
 

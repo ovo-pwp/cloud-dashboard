@@ -381,6 +381,8 @@ function summaryAggSql() {
       COUNT(*)                                 AS doc_count,
       COUNT(DISTINCT customer_name)            AS customer_count,
       COUNT(DISTINCT salesperson)              AS salesperson_count,
+      -- 2026-12-03 使用者「这里改成7个」：卡片展示「涉及部门」，与矩阵按部门汇总同口径
+      COUNT(DISTINCT department)               AS dept_count,
       COALESCE(SUM(amount_total), 0)           AS total,
       COALESCE(SUM(amount_over3m), 0)          AS over3m,
       COALESCE(SUM(amount_3m), 0)              AS m3,
@@ -549,6 +551,7 @@ router.get('/summary', async (req, res, next) => {
         invoiceCount: p.doc_count,
         customerCount: p.customer_count,
         salespersonCount: p.salesperson_count,
+        deptCount: p.dept_count,
         // 单均金额 = 总额 ÷ 单据数（与前端 avg 算法一致），单据数为 0 时给 null
         avgAmount: p.doc_count > 0 ? p.total / p.doc_count : null,
       }
@@ -562,6 +565,7 @@ router.get('/summary', async (req, res, next) => {
       invoiceCount: r.doc_count,
       customerCount: r.customer_count,
       salespersonCount: r.salesperson_count,
+      deptCount: Number(r.dept_count || 0),
       total: r.total,
       over3m: r.over3m,
       m3: r.m3,
