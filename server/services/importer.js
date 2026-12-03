@@ -476,6 +476,35 @@ export async function importCustomerPlatformUnpaid(pool, { xlsxPath, snapshotDat
 
   const grandTotal = Math.round(sumTotal * 100) / 100
 
+  // ---------- 整列填成同一个值 = 源表被下拉填充污染（2026-12-03 新增）----------
+  // 使用者问「这个怎么只有一个业务员」：源表 196 的「挂账客户 / 业务员」两列被整列
+  // 填成「行长室-谢佳 / 雷小慧」，267 单里 259 单挂同一个人，而同一批订单上一期分属 6 个业务员。
+  // 这种脏数据如果入库，看板会显示「所有客户平台单都是一个人的」。
+  // 判定：行数 ≥ 20 且**某一个值占到 90% 以上** → 视为源表填写错误，
+  // **不写入本次快照**（保住上一份正确数据），由调用方记日志。
+  // ⚠️ 用占比而不是「只有 1 个值」：脏数据往往还残留几行是对的（本次 259/267 + 5 + 3）。
+  if (records.length >= 20) {
+    const topShare = (key) => {
+      const cnt = new Map()
+      for (const r of records) {
+        const v = key(r)
+        if (!v || v === '未指定') continue
+        cnt.set(v, (cnt.get(v) || 0) + 1)
+      }
+      if (!cnt.size) return { name: '', share: 0, uniq: 0 }
+      const [name, n] = [...cnt.entries()].sort((a, b) => b[1] - a[1])[0]
+      return { name, share: n / records.length, uniq: cnt.size }
+    }
+    const acc = topShare((r) => r.account_customer)
+    const sp = topShare((r) => r.salesperson)
+    if (acc.share >= 0.9 || sp.share >= 0.9) {
+      throw new Error(
+        `源表疑似整列填错：${records.length} 条里「挂账客户」最多的是「${acc.name}」占 ${(acc.share * 100).toFixed(0)}%（共 ${acc.uniq} 个值）、` +
+          `「业务员」最多的是「${sp.name}」占 ${(sp.share * 100).toFixed(0)}%（共 ${sp.uniq} 个值）⇒ 本次不导入，保留上一份数据`
+      )
+    }
+  }
+
   // ---------- 重复批检测（2026-09-29 新增）----------
   // 源表《客户未回款》按周出数，但同步每天跑，于是库里会出现内容完全相同的连续快照
   // （实测 09-24 与 09-28 两批的行数/金额/最早最晚订单日期逐项一致）。
