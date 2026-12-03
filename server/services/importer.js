@@ -10,6 +10,7 @@ import XLSX from 'xlsx'
 import { normalizeCustomerName } from '../utils/customerName.js'
 import { todayDate, toDateOnly } from '../utils/date.js'
 import { toCityBatch } from './city.js'
+import { aliasSalesman } from '../constants/dept.js'
 
 const BIZ_TYPES = {
   billed_unpaid: {
@@ -467,7 +468,8 @@ export async function importCustomerPlatformUnpaid(pool, { xlsxPath, snapshotDat
       diff_adjustment: toNumber(at(r, '差异调整')),
       report_plan_no: col(at(r, '报账方案编号')),
       account_customer: accountCustomer,
-      salesperson: col(at(r, '业务员')) || '未指定',
+      // 业务员别名（吴青→吴雨霏）：手工「表格视图」导出直接入库时也要换名
+      salesperson: aliasSalesman(col(at(r, '业务员'))) || '未指定',
       remark: col(at(r, '备注')),
       // 地区（2026-10-19）：源表无地址列，从 customer_name 解析；解析不到就 null
       city: parsePlatformCustomerCity(customerName),

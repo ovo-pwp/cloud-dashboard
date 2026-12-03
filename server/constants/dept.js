@@ -53,3 +53,19 @@ export function normalizeDept(dept, salesperson) {
   if (DEPT_BY_MANAGER[d]) return DEPT_BY_MANAGER[d]
   return d
 }
+
+/**
+ * 业务员别名（看板显示名）—— 与 `Desktop\看板模板\kdocs_pull.py` 的 SALESMAN_ALIAS 保持一致。
+ * 2026-12-03：吴青 → 吴雨霏（源表仍写吴青）。
+ * 取数侧（python）已换过一次，这里兜住「手工导出的表格视图」直接入库的场景。
+ */
+export const SALESMAN_ALIAS = {
+  吴青: '吴雨霏',
+  李雅芳: '李云云',
+}
+
+/** 把业务员名换成看板显示名（无别名原样返回） */
+export function aliasSalesman(name) {
+  const v = (name == null ? '' : String(name)).trim()
+  return SALESMAN_ALIAS[v] || v
+}
