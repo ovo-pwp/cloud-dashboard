@@ -170,7 +170,7 @@
       <el-card shadow="never" class="block-card">
         <template #header>
           <span class="card-title">部门 × 业务员 × 账龄段</span>
-          <span class="card-hint">按合计倒序 · 同一行看一个部门的全部账龄</span>
+          <span class="card-hint">按合计倒序 · 一行一个部门（部门内多个业务员合并，业务员列显示金额最大的一位）</span>
         </template>
         <el-table
           :data="matrixRows"
