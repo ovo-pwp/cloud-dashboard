@@ -53,6 +53,7 @@ module.exports = {
       //    否则日志里会出现「重启失败：…拒绝访问」，届时只能人工处理。
       name: 'tunnel-watchdog',
       script: 'scripts/tunnel-watchdog.mjs',
+      interpreter: 'C:/Program Files/nodejs/node.exe',
       cwd: 'C:/Users/Administrator/Desktop/cloud-dashboard',
       exec_mode: 'fork',
       instances: 1,

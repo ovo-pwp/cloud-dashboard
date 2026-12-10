@@ -6,11 +6,12 @@
  *   而是 cloudflared 与 Cloudflare 的隧道连接静默断掉 —— 服务状态还是 Running、
  *   进程也活着，但没有任何出网连接。这种故障没人盯着就只能等使用者撞见。
  *
- * 判定逻辑（两级，避免瞎重启）：
+ * 判定逻辑：
  *   1. 先探公网 /api/health
  *   2. 连续 FAILS_TO_RESTART 次不通 → 再探本地
- *      · 本地通、公网不通 → 隧道问题 → 重启 Cloudflared 服务
- *      · 本地也不通      → 是应用的问题 → 不碰隧道，只记日志（PM2 自己会拉起进程）
+ *      · 本地也不通 → 记录应用故障，保留隧道
+ *      · 本地正常、探测未收到 Cloudflare 响应、隧道仍有注册连接 → 继续探测
+ *      · 其他公网持续失败 → 尝试重启 Cloudflared 服务
  *
  * 防风暴：
  *   · 连续失败才动手（单次抖动不动）
@@ -36,6 +37,7 @@ const LOG_FILE = path.join(LOG_DIR, 'tunnel-watchdog.log')
 const PUBLIC_URL = process.env.WATCH_PUBLIC_URL || 'https://www.tjhd.dpdns.org/api/health'
 const LOCAL_URL = process.env.WATCH_LOCAL_URL || 'http://127.0.0.1:3000/api/health'
 const SERVICE_NAME = process.env.WATCH_SERVICE_NAME || 'Cloudflared'
+const READY_URL = process.env.WATCH_TUNNEL_READY_URL || (SERVICE_NAME === 'Cloudflared' ? 'http://127.0.0.1:20241/ready' : '')
 
 /** 轮询间隔（分钟），默认 5 */
 const INTERVAL_MS = Math.max(1, Number(process.env.TUNNEL_WATCH_INTERVAL_MIN) || 5) * 60 * 1000
@@ -72,7 +74,7 @@ function rotateLogIfBig() {
 }
 
 /** 探测一个地址，只关心「有没有正常响应」 */
-async function probe(url, timeoutMs) {
+async function probe(url, timeoutMs, isHealthy = (body) => /"ok"\s*:\s*true/.test(body)) {
   const t0 = Date.now()
   try {
     const res = await fetch(url, {
@@ -81,10 +83,11 @@ async function probe(url, timeoutMs) {
       headers: { 'User-Agent': 'tunnel-watchdog/1.0' },
     })
     const body = await res.text().catch(() => '')
-    const ok = res.ok && /"ok"\s*:\s*true/.test(body)
-    return { ok, status: res.status, ms: Date.now() - t0, body: body.slice(0, 80) }
+    const ok = res.ok && isHealthy(body)
+    return { ok, status: res.status, ms: Date.now() - t0, cloudflare: res.headers.has('cf-ray') }
   } catch (e) {
-    return { ok: false, status: 0, ms: Date.now() - t0, error: e.name + ': ' + e.message }
+    const cause = e.cause?.code ? ` (${e.cause.code})` : ''
+    return { ok: false, status: 0, ms: Date.now() - t0, error: e.name + ': ' + e.message + cause }
   }
 }
 
@@ -154,7 +157,17 @@ async function tick() {
     return
   }
 
-  log(`本地正常（${loc.ms}ms）但公网不通 ⇒ 判定为隧道断开`)
+  // 本机代理重置连接或生成自己的 502 时，公网探测无法证明隧道断开。
+  if (READY_URL && (!pub.status || (pub.status === 502 && !pub.cloudflare))) {
+    const ready = await probe(READY_URL, 3000, (body) => Number(JSON.parse(body).readyConnections) > 0)
+    if (ready.ok) {
+      log('本次公网探测未收到 Cloudflare 响应；隧道仍有已注册连接，保留服务并继续探测')
+      consecutiveFails = 0
+      return
+    }
+  }
+
+  log(`本地正常（${loc.ms}ms），且公网连续不通，尝试恢复隧道`)
 
   if (restartsLastHour() >= MAX_PER_HOUR) {
     log(`本小时已重启 ${restartsLastHour()} 次，达到上限 ${MAX_PER_HOUR}，本轮不再重启，` +
@@ -179,7 +192,7 @@ async function tick() {
 async function main() {
   rotateLogIfBig()
   log(`看门狗启动 | 探测 ${PUBLIC_URL} | 每 ${INTERVAL_MS / 60000} 分钟 | ` +
-      `连续 ${FAILS_TO_RESTART} 次失败才重启 ${SERVICE_NAME}`)
+      `连续 ${FAILS_TO_RESTART} 次失败后判断是否重启 ${SERVICE_NAME}`)
 
   if (ARG.has('--test-restart')) {
     log('测试模式：验证重启权限')

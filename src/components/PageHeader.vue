@@ -42,23 +42,20 @@
 </template>
 
 <script setup>
-import { ref, onMounted, onBeforeUnmount } from 'vue'
+import { ref, onMounted } from 'vue'
 import { getFreshness } from '@/api'
+import { useAutoRefresh } from '@/composables/useAutoRefresh'
 
-defineProps({
+const props = defineProps({
   title: { type: String, required: true },
   sub: { type: String, default: '' },
+  refreshInterval: { type: Number, default: 5 * 60 * 1000 },
 })
+const emit = defineEmits(['freshness'])
 
 // 超过这个时长没成功同步，就标成「陈旧」
 const STALE_MS = 24 * 60 * 60 * 1000
-// 1 分钟刷新一次提示（同步本身是小时级，够用且极轻）
-// 2026-10-10：60s → 5min。公网每趟都要绕欧洲节点（约 0.5~1.1s），
-// 页面开着就每分钟白跑一趟，纯浪费带宽。新鲜度按「分钟」展示，5 分钟粒度够用。
-const TICK_MS = 5 * 60 * 1000
-
 const freshness = ref(null)
-let timer = null
 
 /** 把毫秒差转成「刚刚 / X 分钟前 / X 小时前 / X 天前」 */
 function humanize(ms) {
@@ -98,18 +95,18 @@ function render(state) {
 }
 
 async function load() {
+  let state = null
   try {
-    render(await getFreshness())
+    state = await getFreshness()
   } catch {
-    freshness.value = null // 拿不到就不显示，绝不编造
+    // 没有状态时不显示同步时间。
   }
+  render(state)
+  emit('freshness', state)
 }
 
-onMounted(() => {
-  load()
-  timer = setInterval(load, TICK_MS)
-})
-onBeforeUnmount(() => clearInterval(timer))
+onMounted(load)
+useAutoRefresh(load, props.refreshInterval)
 </script>
 
 <style scoped>

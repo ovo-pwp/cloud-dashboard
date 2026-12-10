@@ -275,7 +275,7 @@
 
 <script setup>
 import { ref, reactive, onMounted } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElTable, ElTableColumn } from 'element-plus'
 import request from '@/api/request'
 
 const props = defineProps({

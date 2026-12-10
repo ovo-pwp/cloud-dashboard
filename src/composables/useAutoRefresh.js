@@ -1,15 +1,46 @@
 import { onMounted, onBeforeUnmount } from 'vue'
 
 /**
- * 看板自动刷新：每 intervalMs 毫秒静默重拉一次数据（不带 loading 遮罩），
- * 组件卸载时自动清理定时器。
- * @param {(silent: boolean) => void} loader 数据加载函数，接收 silent=true 表示后台刷新
+ * 可见页面定期静默刷新；隐藏期间暂停，返回后补一次到期的刷新。
+ * @param {(silent: boolean) => Promise<unknown>|void} loader 数据加载函数
  * @param {number} intervalMs 轮询间隔
  */
 export function useAutoRefresh(loader, intervalMs = 30000) {
   let timer = null
-  onBeforeUnmount(() => clearInterval(timer))
+  let active = false
+  let refreshing = false
+  let nextAt = 0
+
+  function schedule() {
+    clearTimeout(timer)
+    if (active && !document.hidden && !refreshing) {
+      timer = setTimeout(refresh, Math.max(0, nextAt - Date.now()))
+    }
+  }
+
+  async function refresh() {
+    if (!active || document.hidden) return
+    refreshing = true
+    nextAt = Date.now() + intervalMs
+    try {
+      await loader(true)
+    } catch (err) {
+      console.error('[后台刷新]', err)
+    } finally {
+      refreshing = false
+      schedule()
+    }
+  }
+
   onMounted(() => {
-    timer = setInterval(() => loader(true), intervalMs)
+    active = true
+    nextAt = Date.now() + intervalMs
+    document.addEventListener('visibilitychange', schedule)
+    schedule()
+  })
+  onBeforeUnmount(() => {
+    active = false
+    clearTimeout(timer)
+    document.removeEventListener('visibilitychange', schedule)
   })
 }

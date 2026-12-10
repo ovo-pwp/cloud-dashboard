@@ -1,10 +1,18 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import Layout from '@/layout/index.vue'
-import { getAuthToken } from '@/api'
+import { BIZ, getAuthToken } from '@/api'
+import { useBizStore } from '@/stores/biz'
 // 角色/登录态的**唯一真相源**：守卫不再自建缓存（见下方注释说明的 bug）
 import { loadAuth, useAuth } from '@/composables/useAuth'
 // 旧页面 + 新发布 → chunk 404 时给出可操作的提示，而不是静默卡住
 import { markStaleModule } from '@/composables/useVersionCheck'
+
+function applyBizQuery(to) {
+  const { bizType } = to.query
+  if (bizType === BIZ.BILLED_UNPAID || bizType === BIZ.SHIPPED_UNINVOICED) {
+    useBizStore().setBizType(bizType)
+  }
+}
 
 const routes = [
   {
@@ -25,11 +33,12 @@ const routes = [
         meta: { title: '首页' },
       },
       {
-        path: 'system-hub',
-        name: 'SystemHub',
-        component: () => import('@/views/SystemHub.vue'),
-        meta: { title: '总系统' },
+        path: 'widgets',
+        name: 'Widgets',
+        component: () => import('@/views/Widgets.vue'),
+        meta: { title: '财务小组件' },
       },
+      { path: 'system-hub', redirect: '/homepage' },
       {
         path: 'my-performance',
         name: 'MyPerformance',
@@ -47,12 +56,14 @@ const routes = [
       {
         path: 'home',
         name: 'Home',
+        beforeEnter: applyBizQuery,
         component: () => import('@/views/Home.vue'),
         meta: { title: '数据总览' },
       },
       {
         path: 'detail',
         name: 'Detail',
+        beforeEnter: applyBizQuery,
         component: () => import('@/views/Detail.vue'),
         meta: { title: '明细查询' },
       },
@@ -83,14 +94,7 @@ const routes = [
         component: () => import('@/views/CustomerDebt.vue'),
         meta: { title: '客户欠款·产品线' },
       },
-      {
-        // 「待处理优先级清单」是独立新增页（2026-09-29），
-        // 不改动任何既有页面；数据来自只读接口 /api/priority/actions
-        path: 'priority-actions',
-        name: 'PriorityActions',
-        component: () => import('@/views/PriorityActions.vue'),
-        meta: { title: '待处理优先级清单' },
-      },
+      { path: 'priority-actions', redirect: '/customer-debt' },
       {
         // 「单号追溯」独立页（2026-10-12）——
         // 明细页的搜索框只查最新批，查不到「已消失」的单；这一页跨全部历史批次查，
@@ -100,14 +104,7 @@ const routes = [
         component: () => import('@/views/TraceDoc.vue'),
         meta: { title: '单号追溯' },
       },
-      {
-        // 「每日发货 · 回款明细」独立页（2026-10-12）——
-        // 使用者要求：既嵌进「数据总览」，也单独给一个菜单页；两边共用同一个组件
-        path: 'invoice-daily',
-        name: 'InvoiceDaily',
-        component: () => import('@/views/InvoiceDaily.vue'),
-        meta: { title: '每日发货·回款明细' },
-      },
+      { path: 'invoice-daily', redirect: '/home' },
 
     ],
   },

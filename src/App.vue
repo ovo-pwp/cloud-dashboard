@@ -1,6 +1,6 @@
 <template>
   <!-- 中文 locale 由 ElConfigProvider 提供。
-       2026-10-10 改成 Element Plus 按需注册后，不能再靠 app.use(ElementPlus, { locale }) —— 
+       2026-10-10 改成 Element Plus 按需注册后，不能再靠 app.use(ElementPlus, { locale }) ——
        缺了它，分页「共 N 条 / 前往」、日期选择器等会变成英文。 -->
   <el-config-provider :locale="zhCn">
     <router-view />
@@ -21,6 +21,7 @@
 
 <script setup>
 import { onMounted } from 'vue'
+import '@/assets/finance-glass.css'
 import { ElConfigProvider } from 'element-plus'
 import zhCn from 'element-plus/es/locale/lang/zh-cn'
 import { hasNewVersion, mustReload, reloadPage, startVersionWatch } from '@/composables/useVersionCheck'

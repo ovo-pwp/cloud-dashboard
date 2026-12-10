@@ -282,3 +282,32 @@ export function normalizeCustomerName(raw, dict = null) {
 export function normalizeCustomerNames(list, dict = null) {
   return list.map((n) => normalizeCustomerName(n, dict))
 }
+
+/** Resolve the original name without changing the key used for amounts or notes. */
+export function sourceCustomerNamesByLiveName(evidence) {
+  const documents = new Map()
+  for (const { biz_type, doc_no, live_name, source_name } of evidence) {
+    if (!doc_no || !live_name || !source_name?.trim()) continue
+    const key = `${biz_type}\u0000${doc_no}`
+    if (!documents.has(key)) documents.set(key, { live: new Set(), source: new Set() })
+    const document = documents.get(key)
+    document.live.add(live_name)
+    document.source.add(source_name)
+  }
+
+  const names = new Map()
+  const ambiguous = new Set()
+  for (const { live, source } of documents.values()) {
+    if (live.size !== 1 || source.size !== 1) {
+      for (const name of live) ambiguous.add(name)
+      continue
+    }
+    const [name] = live
+    const [original] = source
+    if (normalizeCustomerName(original).name !== normalizeCustomerName(name).name) continue
+    if (names.has(name) && names.get(name) !== original) ambiguous.add(name)
+    names.set(name, original)
+  }
+
+  return Object.fromEntries([...names].filter(([name]) => !ambiguous.has(name)))
+}

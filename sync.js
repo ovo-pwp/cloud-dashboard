@@ -5,6 +5,7 @@
  *   node sync.js            # 抓全部三张表（未回款 / 未开票 / 客户平台）并入库
  *   node sync.js --pull     # 只抓取（不入库）
  *   node sync.js --import   # 只入库（用已抓好的本地文件，不重新抓取）
+ *   node sync.js --all      # 手动全量同步五张表，只导入本轮抓取的文件
  *
  * 依赖：kdocs_pull.py（看板模板目录）+ kdocs_token.txt 凭证
  */
@@ -16,6 +17,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { pool } from './server/db/pool.js'
 import { importExcel, importCustomerPlatformUnpaid } from './server/services/importer.js'
+import { importCustomerInvoice, importCustomerRecon } from './server/services/customerInvoice.js'
 import { todayDate } from './server/utils/date.js'
 import { resolveExecutable } from './server/utils/executable.js'
 
@@ -38,18 +40,36 @@ const PY_BIN = resolveExecutable(PY)
 const TABLES = {
   billed_unpaid: {
     kdocsName: '未回款',
+    label: '已开票未回款',
     file: '(已开票未回款-每天)未回款.xlsx',
     bizType: 'billed_unpaid',
   },
   shipped_uninvoiced: {
     kdocsName: '未开票',
+    label: '已发货未开票',
     file: '(已发货未开票-每天)未开票.xlsx',
     bizType: 'shipped_uninvoiced',
   },
   customer_platform_unpaid: {
     kdocsName: '客户平台',
+    label: '客户平台未回款',
     file: '(客户未回款平台)未回款.xlsx',
     bizType: 'customer_platform_unpaid',
+  },
+}
+
+const REPORTS = {
+  customer_invoice: {
+    kdocsName: '客户开票',
+    label: '客户开票明细',
+    file: '(客户开票明细表)开票回款.xlsx',
+    import: importCustomerInvoice,
+  },
+  customer_recon: {
+    kdocsName: '客户对账',
+    label: '客户对账明细',
+    file: '(客户对账明细表)对账.xlsx',
+    import: importCustomerRecon,
   },
 }
 
@@ -58,7 +78,7 @@ function log(msg) {
 }
 
 /** 抓取金山文档数据（kdocs_pull.py 会把 xlsx 落到 EXPORT_DIR） */
-function pull() {
+function pull(tables = TABLES) {
   log('\n=== [1/2] 从金山文档抓取最新数据 ===')
   if (!fs.existsSync(KDOCS_PULL)) {
     log(`✖ 找不到抓取脚本：${KDOCS_PULL}`)
@@ -69,7 +89,7 @@ function pull() {
     return false
   }
 
-  const res = spawnSync(PY_BIN, [KDOCS_PULL, '未回款', '未开票', '客户平台'], {
+  const res = spawnSync(PY_BIN, [KDOCS_PULL, ...Object.values(tables).map((table) => table.kdocsName)], {
     encoding: 'utf8',
     stdio: 'inherit',
   })
@@ -92,8 +112,48 @@ function pull() {
     log('✖ 连不上金山文档服务，请检查网络后重试')
     return false
   }
-  log('✔ 抓取完成')
-  return true
+  log(res.status === 0 ? '✔ 抓取完成' : `⚠ 抓取未全部完成（退出码 ${res.status}）`)
+  return res.status === 0 || (tables === TABLES && res.status === 1)
+}
+
+function exportVersion(filePath) {
+  const stats = fs.statSync(filePath, { bigint: true, throwIfNoEntry: false })
+  return stats ? `${stats.mtimeNs}:${stats.ctimeNs}:${stats.size}` : null
+}
+
+async function syncFull() {
+  const tables = { ...TABLES, ...REPORTS }
+  const files = Object.entries(tables).map(([key, table]) => {
+    const filePath = path.join(EXPORT_DIR, table.file)
+    return { key, table, filePath, before: exportVersion(filePath) }
+  })
+  const pulled = pull(tables)
+  log('\n=== [2/2] 导入本轮数据 ===')
+  const snapshotDate = todayDate()
+  const results = []
+  for (const { key, table, filePath, before } of files) {
+    const result = { key, label: table.label, status: 'failed' }
+    results.push(result)
+    try {
+      const current = exportVersion(filePath)
+      if (!current || current === before) {
+        log(`  ✖ ${table.label}：本轮没有生成新的数据文件，保留上一份快照`)
+        continue
+      }
+      const options = { xlsxPath: filePath, snapshotDate, bizType: table.bizType }
+      const importer = table.import || (key === 'customer_platform_unpaid' ? importCustomerPlatformUnpaid : importExcel)
+      const imported = await importer(pool, options)
+      result.status = 'updated'
+      result.rows = imported.inserted
+      log(`  ✔ ${table.label}：已更新 ${result.rows} 条`)
+    } catch (error) {
+      if (error.code === 'SOURCE_DIRTY') result.status = 'skipped'
+      log(`  ${result.status === 'skipped' ? '⚠ 跳过' : '✖ 更新失败'} ${table.label}：${error.message}`)
+    }
+  }
+  log(`SYNC_RESULTS ${JSON.stringify(results)}`)
+  if (results.some(({ status }) => status === 'failed')) return pulled ? 2 : 1
+  return 0
 }
 
 /** 导入 EXPORT_DIR 里的 xlsx 到数据库 */
@@ -139,6 +199,11 @@ async function importAll() {
 
 async function main() {
   const args = process.argv.slice(2)
+  if (args.includes('--all')) {
+    process.exitCode = await syncFull()
+    await pool.end()
+    return
+  }
   const doPull = !args.includes('--import')
   const doImport = !args.includes('--pull')
 

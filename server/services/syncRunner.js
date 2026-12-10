@@ -18,6 +18,7 @@ import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { query, pool } from '../db/pool.js'
 import { resolveExecutable } from '../utils/executable.js'
@@ -45,6 +46,18 @@ const KDOCS_PULL =
   process.env.KDOCS_PULL_SCRIPT || 'C:/Users/Administrator/Desktop/看板模板/kdocs_pull.py'
 
 const MAX_LOG_LINES = 400
+const RESULT_PREFIX = 'SYNC_RESULTS '
+
+function readSourceResults(lines) {
+  const line = lines.findLast((entry) => entry.startsWith(RESULT_PREFIX))
+  if (!line) return null
+  try {
+    const results = JSON.parse(line.slice(RESULT_PREFIX.length))
+    return Array.isArray(results) ? results : null
+  } catch {
+    return null
+  }
+}
 
 /** 日志写库的节流间隔：崩溃也能留下大致完整的日志 */
 const FLUSH_INTERVAL_MS = 10_000
@@ -472,8 +485,10 @@ export function getSyncState({ withLog = true } = {}) {
     elapsedMs: state.startedAt
       ? (state.finishedAt ? new Date(state.finishedAt) : new Date()) - new Date(state.startedAt)
       : 0,
-    log: withLog ? state.log.slice(-120) : [],
+    log: withLog ? state.log.filter((line) => !line.startsWith(RESULT_PREFIX)).slice(-120) : [],
     sources: state.sources || null,
+    manualSourceCount: 5,
+    sourceResults: readSourceResults(state.log),
     // 持久化后新增的字段（前端可选使用）
     runId: state.runId,
     trigger: state.trigger,
@@ -582,7 +597,7 @@ export async function startSync({ trigger = 'manual' } = {}) {
   // 锁已经拿到，内存状态也已由 acquireSyncLock 置为「运行中」
   pushLog(`收到同步请求（${TRIGGER_LABEL[trigger] || trigger}），开始执行…`)
 
-  const child = spawn(process.execPath, [SYNC_SCRIPT], {
+  const child = spawn(process.execPath, [SYNC_SCRIPT, '--all'], {
     cwd: PROJECT_ROOT,
     env: { ...process.env, NO_COLOR: '1' },
     windowsHide: true,
@@ -594,23 +609,22 @@ export async function startSync({ trigger = 'manual' } = {}) {
 
   // 记下子进程 PID，供「后端被杀」后下次启动回收
   if (child.pid) {
-    await query(`UPDATE sync_run SET pid = $2 WHERE id = $1`, [lock.id, child.pid]).catch(
+    void query(`UPDATE sync_run SET pid = $2 WHERE id = $1`, [lock.id, child.pid]).catch(
       () => {}
     )
   }
 
   const pending = []
-  const onData = (buf) => {
-    for (const line of String(buf).split(/\r?\n/)) {
-      if (!line.trim()) continue
-      pushLog(line)
-      state.step = inferStep(line)
-      pending.push(line)
-    }
+  const onLine = (line) => {
+    if (!line.trim()) return
+    pushLog(line)
+    state.step = inferStep(line)
+    pending.push(line)
   }
 
-  child.stdout.on('data', onData)
-  child.stderr.on('data', onData)
+  for (const input of [child.stdout, child.stderr]) {
+    createInterface({ input, crlfDelay: Infinity }).on('line', onLine)
+  }
 
   // 定期把进度和日志写库：中途崩溃也能留下线索
   const flushTimer = setInterval(() => {
@@ -623,21 +637,9 @@ export async function startSync({ trigger = 'manual' } = {}) {
     if (settled) return
     settled = true
     clearInterval(flushTimer)
-    state.running = false
-    state.ok = code === 0
-    state.step = step
-    state.finishedAt = new Date().toISOString()
-    state.message = message
-
-    pushLog(`— ${message}`)
-    appendFileLog(pending)
-
-    await releaseSyncLock(lock.id, {
-      ok: state.ok,
-      message,
-      step,
-      log: state.log.join('\n'),
-    })
+    const results = readSourceResults(state.log)
+    const updated = results?.filter((result) => result.status === 'updated')
+    const ok = code === 0 && (!results || updated.length === results.length)
 
     // 成功与否都尝试刷新快照，失败时前端仍能看到库里当前真实状态
     try {
@@ -651,7 +653,7 @@ export async function startSync({ trigger = 'manual' } = {}) {
     //   于是当天页面已经是新数据、快照却停在上一轮定时同步 —— 「较昨日」凭空多出
     //   360,000（杭州平安杨薇娜 当时已结清但从快照里没消失），合计也和页面差 36 万。
     //   现在两条路径都在「导入成功后」做同样三件事：pay-info 落库 → 回款备注 → 日快照。
-    if (state.ok) {
+    if (updated ? updated.some(({ key }) => key === 'billed_unpaid') : ok) {
       try {
         const pi = await refreshPayInfo()
         const an = await autoAnnotatePayments('billed_unpaid')
@@ -663,6 +665,8 @@ export async function startSync({ trigger = 'manual' } = {}) {
       } catch (err) {
         pushLog(`  ⚠ 回款备注自动标注失败：${err.message}`)
       }
+    }
+    if (updated ? updated.length > 0 : ok) {
       try {
         const snap = await writeCustomerDailySnapshot(pool)
         pushLog(`  · 客户欠款日快照：${snap.snapshotDate}（${snap.rows} 个客户）`)
@@ -670,6 +674,9 @@ export async function startSync({ trigger = 'manual' } = {}) {
         pushLog(`  ⚠ 客户欠款日快照写入失败：${err.message}`)
       }
     }
+    pushLog(`— ${message}`)
+    appendFileLog(pending)
+    await releaseSyncLock(lock.id, { ok, message, step, log: state.log.join('\n') })
   }
 
   child.on('error', (err) => {
@@ -681,15 +688,20 @@ export async function startSync({ trigger = 'manual' } = {}) {
   })
 
   child.on('close', (code) => {
-    // sync.js 退出码：0=全成功，1=云端抓取失败，2=抓取成功但部分文件入库失败
+    const results = readSourceResults(state.log)
+    const updated = results?.filter(({ status }) => status === 'updated').length
+    const skipped = results?.filter(({ status }) => status === 'skipped').length
+    const failed = results?.filter(({ status }) => status === 'failed').length
     finish({
       code,
       step: code === 0 ? 'done' : 'error',
       message:
-        code === 0
+        results
+          ? `本轮同步完成，已更新 ${updated} 张，跳过 ${skipped} 张，失败 ${failed} 张`
+          : code === 0
           ? '同步完成，看板已是最新数据'
           : code === 1
-            ? '同步未完全成功：云端抓取失败（可能凭证失效或网络不通），已用本地已有文件入库'
+            ? '同步未完全成功：云端抓取失败，请查看下方日志'
             : code === 2
               ? '同步未完全成功：数据已抓到，但部分文件入库失败，请查看下方日志'
               : `同步异常退出（退出码 ${code}）`,

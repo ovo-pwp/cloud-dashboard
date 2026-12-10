@@ -125,6 +125,7 @@
 </template>
 
 <script setup>
+import { accountLanding } from '@/utils/accountLanding'
 import { ref, reactive, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
@@ -222,6 +223,7 @@ function startParticles() {
   if (!ctx) return
 
   const dpr = Math.min(window.devicePixelRatio || 1, 2)
+  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
   let w = 0
   let h = 0
   const meteors = []
@@ -246,6 +248,7 @@ function startParticles() {
 
   function resize() {
     const rect = cv.getBoundingClientRect()
+    if (rect.width === w && rect.height === h) return
     w = rect.width
     h = rect.height
     cv.width = Math.max(1, Math.round(w * dpr))
@@ -270,11 +273,6 @@ function startParticles() {
   }
 
   function draw(now) {
-    // 品牌区在窄屏是 display:none ⇒ 尺寸 0，别空转画布
-    if (!w || !h) {
-      pRaf = requestAnimationFrame(draw)
-      return
-    }
     const t = (now || 0) / 1000
     ctx.clearRect(0, 0, w, h)
 
@@ -328,30 +326,27 @@ function startParticles() {
     pRaf = requestAnimationFrame(draw)
   }
 
-  resize()
-  pRaf = requestAnimationFrame(draw)
-
-  const ro = new ResizeObserver(() => resize())
-  ro.observe(cv)
-
-  function onVis() {
-    if (document.hidden) {
+  function updateAnimation() {
+    if (document.hidden || reducedMotion.matches || !w || !h) {
       cancelAnimationFrame(pRaf)
       pRaf = 0
     } else if (!pRaf) {
       pRaf = requestAnimationFrame(draw)
     }
   }
-  document.addEventListener('visibilitychange', onVis)
 
-  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-    cancelAnimationFrame(pRaf)
-    pRaf = 0
-  }
+  const ro = new ResizeObserver(() => {
+    resize()
+    updateAnimation()
+  })
+  ro.observe(cv)
+  document.addEventListener('visibilitychange', updateAnimation)
+  reducedMotion.addEventListener('change', updateAnimation)
 
   pStop = () => {
     ro.disconnect()
-    document.removeEventListener('visibilitychange', onVis)
+    document.removeEventListener('visibilitychange', updateAnimation)
+    reducedMotion.removeEventListener('change', updateAnimation)
   }
 }
 
@@ -366,7 +361,7 @@ onMounted(async () => {
   try {
     const me = await getMe()
     if (me.loggedIn) {
-      router.replace(route.query.redirect || '/')
+      router.replace(accountLanding(me.username, route.query.redirect || '/'))
       return
     }
   } catch {
@@ -423,8 +418,8 @@ async function onSubmit() {
     )
     // 成员账号直接进「我的业绩」，管理员进首页
     const role = r.role || ''
-    const target = role === 'member' ? '/my-performance' : (route.query.redirect || '/')
-    router.replace(target)
+    const fallback = role === 'member' ? '/my-performance' : (route.query.redirect || '/')
+    router.replace(accountLanding(r.username || form.username.trim(), fallback))
   } catch (err) {
     const data = err?.response?.data
     const status = err?.response?.status

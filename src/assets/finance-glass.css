@@ -1,0 +1,147 @@
+/* Local Vue surfaces based on the Liquid Glass interaction patterns. */
+.glass-controls .el-input__wrapper,
+.glass-controls .el-select__wrapper {
+  border-radius: 7px;
+  background: #f8fcfc;
+  transition: background-color 150ms ease, box-shadow 150ms ease;
+}
+.glass-controls .el-input__wrapper:hover,
+.glass-controls .el-select__wrapper:hover {
+  background: #fff;
+}
+.glass-controls .el-input__wrapper.is-focus,
+.glass-controls .el-select__wrapper.is-focused {
+  background: #fff;
+  box-shadow: 0 0 0 1px #318883 inset, 0 0 0 3px rgb(49 136 131 / 12%);
+}
+.glass-controls .el-button {
+  transition: background-color 150ms ease, border-color 150ms ease, transform 150ms ease;
+}
+.glass-controls .el-button:not(.glass-motion):not(.is-disabled):active { transform: scale(.98); }
+.glass-motion { transform: var(--glass-transform, none); }
+.glass-controls .el-button.glass-motion { transition: background-color 150ms ease, border-color 150ms ease; }
+
+.glass-biz-defs { position: absolute; pointer-events: none; }
+.glass-segments.el-radio-group {
+  position: relative;
+  isolation: isolate;
+  display: inline-grid;
+  grid-template-columns: repeat(var(--glass-count, 2), minmax(0, 1fr));
+  padding: 2px;
+  border: 1px solid #c8dfe0;
+  border-radius: 8px;
+  background: #eaf2f3;
+}
+.glass-biz-lens {
+  position: absolute;
+  z-index: -1;
+  inset: 2px auto 2px 2px;
+  width: calc((100% - 4px) / var(--glass-count, 2));
+  transform: translateX(calc(var(--glass-index, 0) * 100%));
+  transition: transform 320ms cubic-bezier(.24, 1.35, .45, 1);
+  pointer-events: none;
+}
+.glass-biz-surface, .glass-biz-refraction { position: absolute; inset: 0; border-radius: 6px; }
+.glass-biz-surface {
+  background: linear-gradient(140deg, #ffffffeb, #d9f4efb3);
+  box-shadow: 0 1px 4px #23494d36, inset 0 1px 0 #fff, inset 0 -1px 0 #6bb7b55e;
+}
+.glass-segments .el-radio-button__inner {
+  display: block;
+  padding: 5px 8px;
+  border: 0 !important;
+  border-radius: 6px !important;
+  background: transparent !important;
+  color: #365460;
+  box-shadow: none !important;
+  line-height: 1.1;
+}
+.glass-segments .el-radio-button.is-active .el-radio-button__inner { color: #155b57; font-weight: 650; }
+.glass-segments .el-radio-button__original-radio:focus-visible + .el-radio-button__inner {
+  outline: 2px solid #146663;
+  outline-offset: -2px;
+}
+@supports (backdrop-filter: url(#glass-biz-displacement)) {
+  @media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+    .glass-biz-refraction {
+      backdrop-filter: url(#glass-biz-displacement) saturate(135%);
+      mask-image: radial-gradient(ellipse 55% 57% at center, transparent 66%, #000 98%);
+    }
+  }
+}
+
+.finance-glass-popover.el-popper,
+.finance-glass-dialog.el-dialog,
+.finance-glass-drawer.el-drawer {
+  background: #f8fcfc;
+  border: 1px solid #cfe2e2;
+  box-shadow: inset 0 1px 0 #fff, 0 12px 28px rgb(24 64 67 / 16%);
+}
+.finance-glass-popover.el-popper { border-radius: 9px; }
+.finance-glass-dialog.el-dialog { border-radius: 14px; }
+.finance-glass-overlay.el-overlay { background-color: rgb(15 39 48 / 38%); }
+.finance-glass-drawer.el-drawer { border-radius: 12px 0 0 12px; }
+.finance-glass-dialog .el-dialog__title { color: #213d47; font-weight: 650; }
+.finance-glass-popover .el-select-dropdown__item.is-selected { color: #146663; }
+.finance-glass-popover .el-select-dropdown__item.is-hovering,
+.finance-glass-popover .el-dropdown-menu__item:not(.is-disabled):hover {
+  background-color: #e8f4f2;
+}
+.finance-glass-popover .el-dropdown-menu { background: transparent; }
+.el-message {
+  border-radius: 9px;
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 65%), 0 5px 16px rgb(24 64 67 / 12%);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .dialog-fade-enter-active .el-overlay-dialog:has(.finance-glass-dialog) {
+    animation: none;
+  }
+  .dialog-fade-enter-active .finance-glass-dialog {
+    animation: finance-glass-rise 280ms cubic-bezier(.18, .67, .34, 1) both;
+  }
+  .el-drawer-fade-enter-active .finance-glass-drawer {
+    transition-timing-function: cubic-bezier(.24, 1.06, .36, 1);
+  }
+  .finance-glass-popover.el-zoom-in-top-enter-active {
+    transition: opacity 130ms ease-out, transform 220ms cubic-bezier(.2, 1.3, .4, 1);
+  }
+  .el-message-fade-enter-active.el-message {
+    animation: finance-glass-notice 230ms cubic-bezier(.2, .65, .35, 1) both;
+  }
+}
+@keyframes finance-glass-rise {
+  0% { opacity: 0; transform: translateY(10px) scale(.98); }
+  72% { opacity: 1; transform: translateY(-2px) scale(1.003); }
+  100% { opacity: 1; transform: none; }
+}
+@keyframes finance-glass-notice {
+  0% { scale: .94; }
+  74% { scale: 1.015; }
+  100% { scale: 1; }
+}
+
+@supports (backdrop-filter: blur(10px)) {
+  .finance-glass-popover.el-popper,
+  .finance-glass-dialog.el-dialog,
+  .finance-glass-drawer.el-drawer {
+    background: rgb(250 253 253 / 91%);
+    backdrop-filter: blur(12px) saturate(125%);
+  }
+  .finance-glass-overlay.el-overlay { backdrop-filter: blur(3px); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .glass-controls .el-input__wrapper,
+  .glass-controls .el-select__wrapper,
+  .glass-controls .el-button,
+  .finance-glass-popover.el-popper,
+  .finance-glass-dialog.el-dialog,
+  .finance-glass-drawer.el-drawer,
+  .finance-glass-overlay.el-overlay,
+  .finance-glass-overlay .el-overlay-dialog,
+  .el-message { transition-duration: .01ms !important; animation-duration: .01ms !important; }
+  .glass-controls .el-button:not(.is-disabled):active { transform: none; }
+  .glass-motion { transform: none; }
+  .glass-biz-lens { transition: none; }
+  .glass-biz-surface { transform: none !important; }
+}

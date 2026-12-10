@@ -52,11 +52,13 @@
 </template>
 
 <script setup>
+import { ElTable, ElTableColumn } from 'element-plus'
 import { ref, computed, watch, onMounted } from 'vue'
 import { storeToRefs } from 'pinia'
 import { Search } from '@element-plus/icons-vue'
 import { useBizStore } from '@/stores/biz'
 import { useAutoRefresh } from '@/composables/useAutoRefresh'
+import { reuseJson } from '@/utils/reuseJson'
 import { getByCustomer } from '@/api'
 import PageHeader from '@/components/PageHeader.vue'
 
@@ -94,7 +96,7 @@ async function loadData(silent) {
   if (!silent) loading.value = true
   try {
     const data = await getByCustomer(current.value)
-    records.value = data.records || []
+    records.value = reuseJson(records.value, data.records || [])
     total.value = data.total || 0
   } catch (err) {
     console.error('[ByCustomer] 加载失败:', err)

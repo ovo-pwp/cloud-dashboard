@@ -1,93 +1,87 @@
 <template>
-  <el-container class="app-layout">
-    <!-- 移动端汉堡菜单按钮 -->
-    <div class="mobile-menu-btn" @click="toggleMobileMenu">
-      <el-icon><Menu /></el-icon>
-    </div>
-
-    <el-aside
-      :width="asideWidth"
-      class="sidebar"
-      :class="{ 'mobile-open': mobileMenuOpen, narrow: isNarrow }"
-    >
-      <div class="logo">{{ isNarrow ? '◆' : '◆ 应收账款' }}</div>
-      <el-menu
-        router
-        :default-active="$route.path"
-        :default-openeds="['system-group', 'dashboard']"
-        background-color="#001529"
-        text-color="#a6adb4"
-        active-text-color="#fff"
-        :collapse="isNarrow"
-      >
-        <el-menu-item index="/homepage">
-          <el-icon><HomeFilled /></el-icon><span>首页</span>
-        </el-menu-item>
-
-        <!-- 总系统：中心入口层，三个子项目都挂在它下面 -->
-        <el-sub-menu index="system-group">
-          <template #title>
-            <el-icon><Grid /></el-icon>
-            <span>总系统</span>
-          </template>
-
-          <el-menu-item index="/system-hub">
-            <el-icon><Grid /></el-icon><span>系统总览</span>
+  <el-container class="app-layout" @keydown.esc="dismissMobileMenu">
+    <svg class="glass-biz-defs" aria-hidden="true" focusable="false" width="0" height="0">
+      <filter id="glass-biz-displacement" x="-15%" y="-45%" width="130%" height="190%" color-interpolation-filters="sRGB">
+        <feTurbulence type="fractalNoise" baseFrequency="0.035 0.085" numOctaves="1" seed="8" result="offsets" />
+        <feDisplacementMap in="SourceGraphic" in2="offsets" scale="5" xChannelSelector="R" yChannelSelector="G" />
+      </filter>
+    </svg>
+    <el-aside id="workspace-navigation" :width="asideWidth" class="sidebar" aria-label="主导航"
+      :inert="isMobile && !mobileMenuOpen"
+      :class="{ 'mobile-open': mobileMenuOpen, narrow: isNarrow }">
+      <div class="brand">
+        <RouterLink class="brand-link" to="/homepage" aria-label="应收回款工作台">
+          <span class="brand-mark"><el-icon><Money /></el-icon></span>
+          <span v-if="!isNarrow" class="brand-title">应收回款工作台</span>
+        </RouterLink>
+        <button v-if="isMobile" ref="mobileClose" class="mobile-close" type="button"
+          aria-label="关闭菜单" @click="dismissMobileMenu"><el-icon><Close /></el-icon></button>
+      </div>
+      <el-menu router :default-active="$route.path" :collapse="isNarrow"
+        :default-openeds="platformRoutes.includes($route.path) ? ['customerplatform'] : []"
+        @select="closeMobileMenu">
+        <ElMenuItemGroup title="工作台">
+          <el-menu-item index="/homepage">
+            <el-icon><HomeFilled /></el-icon>
+            <template #title>工作台首页</template>
           </el-menu-item>
-          <el-menu-item index="/my-performance">
-            <el-icon><User /></el-icon><span>我的业绩</span>
+          <el-menu-item index="/detail">
+            <el-icon><Document /></el-icon>
+            <template #title>明细查询</template>
           </el-menu-item>
-
-          <!-- 子项目 1：未回款 / 未开票管理看板 -->
-          <el-sub-menu index="dashboard">
-            <template #title>
-              <el-icon><DataAnalysis /></el-icon>
-              <span>未回款/未开票管理看板</span>
-            </template>
-            <el-menu-item index="/home">
-              <el-icon><DataAnalysis /></el-icon><span>数据总览</span>
-            </el-menu-item>
-            <el-menu-item index="/detail">
-              <el-icon><Document /></el-icon><span>明细查询</span>
-            </el-menu-item>
-            <el-menu-item index="/trace">
-              <el-icon><Search /></el-icon><span>单号追溯</span>
-            </el-menu-item>
-            <el-menu-item index="/invoice-daily">
-              <el-icon><Money /></el-icon><span>每日发货·回款</span>
-            </el-menu-item>
-            <el-menu-item index="/customer-debt">
-              <el-icon><DataAnalysis /></el-icon><span>客户欠款总览</span>
-            </el-menu-item>
-          </el-sub-menu>
-
-          <!-- 子项目 2：客户平台未回款金额看板 -->
+          <el-menu-item index="/customer-debt">
+            <el-icon><Wallet /></el-icon>
+            <template #title>客户欠款总览</template>
+          </el-menu-item>
+        </ElMenuItemGroup>
+        <ElMenuItemGroup title="报表与追溯">
+          <el-menu-item index="/home">
+            <el-icon><DataAnalysis /></el-icon>
+            <template #title>数据总览</template>
+          </el-menu-item>
+          <el-menu-item index="/trace">
+            <el-icon><Search /></el-icon>
+            <template #title>单号追溯</template>
+          </el-menu-item>
           <el-sub-menu index="customerplatform">
             <template #title>
-              <el-icon><Money /></el-icon>
-              <span>客户平台未回款金额看板</span>
+              <el-icon><Collection /></el-icon><span>客户平台未回款</span>
             </template>
             <el-menu-item index="/customer-platform-unpaid">
-              <el-icon><Money /></el-icon><span>看板</span>
+              <el-icon><DataAnalysis /></el-icon>
+              <template #title>平台看板</template>
             </el-menu-item>
             <el-menu-item index="/customer-platform-detail">
-              <el-icon><Document /></el-icon><span>订单明细</span>
+              <el-icon><Document /></el-icon>
+              <template #title>平台订单明细</template>
             </el-menu-item>
           </el-sub-menu>
-
-          <!-- 子项目 3：系统管理（只给管理员；路由守卫也会挡，这里隐藏只是别让人点进去再被弹回来） -->
-          <el-menu-item v-if="isAdmin" index="/system">
-            <el-icon><Setting /></el-icon><span>系统管理</span>
+        </ElMenuItemGroup>
+        <ElMenuItemGroup title="其他业务">
+          <el-menu-item index="/widgets">
+            <el-icon><Grid /></el-icon>
+            <template #title>财务小组件</template>
           </el-menu-item>
-        </el-sub-menu>
+          <el-menu-item index="/my-performance">
+            <el-icon><User /></el-icon>
+            <template #title>我的业绩</template>
+          </el-menu-item>
+          <el-menu-item v-if="isAdmin" index="/system">
+            <el-icon><Setting /></el-icon>
+            <template #title>系统管理</template>
+          </el-menu-item>
+        </ElMenuItemGroup>
+
       </el-menu>
     </el-aside>
 
-    <el-container>
+    <el-container class="workspace">
       <el-header class="topbar">
-        <div class="breadcrumb">
-          <el-icon><HomeFilled /></el-icon>
-          <span>{{ $route.meta.title }}</span>
+        <div class="topbar-title">
+          <button v-if="isMobile" ref="mobileTrigger" class="mobile-menu-btn" type="button"
+            aria-label="打开菜单" aria-controls="workspace-navigation" :aria-expanded="mobileMenuOpen"
+            @click="openMobileMenu"><el-icon><Menu /></el-icon></button>
+          <div class="breadcrumb">{{ $route.meta.title }}</div>
         </div>
 
         <div class="topbar-right">
@@ -95,17 +89,21 @@
           <el-radio-group
             v-if="['/home', '/detail'].includes($route.path)"
             :model-value="biz.current"
+            class="glass-biz glass-segments"
+            :class="{ 'is-uninvoiced': biz.current === 'shipped_uninvoiced' }"
+            aria-label="业务类型"
             size="small"
             @change="onBizChange"
           >
+            <GlassSelection :index="biz.current === 'shipped_uninvoiced' ? 1 : 0" />
             <el-radio-button value="billed_unpaid">已开票</el-radio-button>
             <el-radio-button value="shipped_uninvoiced">未开票</el-radio-button>
           </el-radio-group>
 
-          <el-avatar :size="30" />
-          <el-dropdown v-if="username" trigger="click" @command="onCommand">
-            <span class="user-trigger">
-              {{ username }}
+          <el-dropdown v-if="username" trigger="click" popper-class="finance-glass-popover" @command="onCommand">
+            <button class="user-trigger" type="button">
+              <el-icon><User /></el-icon>
+              <span class="account-name">{{ username }}</span>
               <el-tag
                 v-if="roleText"
                 :type="isAdmin ? 'warning' : 'info'"
@@ -116,7 +114,7 @@
                 {{ roleText }}
               </el-tag>
               <el-icon class="caret"><ArrowDown /></el-icon>
-            </span>
+            </button>
             <template #dropdown>
               <el-dropdown-menu>
                 <el-dropdown-item disabled>
@@ -148,18 +146,23 @@
     </el-container>
 
     <!-- 移动端遮罩层 -->
-    <div class="mobile-overlay" :class="{ 'mobile-overlay-active': mobileMenuOpen }" @click="closeMobileMenu"></div>
+    <div v-if="mobileMenuOpen" class="mobile-overlay" aria-hidden="true" @click="dismissMobileMenu"></div>
   </el-container>
 </template>
 
 <script setup>
-import { ref, computed, onMounted, watch, onUnmounted } from 'vue'
+import { accountLanding } from '@/utils/accountLanding'
+import GlassSelection from '@/components/GlassSelection.vue'
+import { ref, computed, onMounted, watch, onUnmounted, nextTick } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
-import { ElMessage } from 'element-plus'
+import { ElMenuItemGroup, ElMessage } from 'element-plus'
 import {
   DataAnalysis,
   Document,
-  User,
+  User,
+  Close,
+  Collection,
+  Wallet,
   Money,
   Setting,
   HomeFilled,
@@ -184,11 +187,23 @@ const VIEW_WIDE = 1200
 const VIEW_MOBILE = 768
 
 const mobileMenuOpen = ref(false)
-const isMobile = ref(false)
-const isNarrow = ref(false)
+const isMobile = ref(window.innerWidth < VIEW_MOBILE)
+const isNarrow = ref(!isMobile.value && window.innerWidth < VIEW_WIDE)
+const mobileTrigger = ref(null)
+const mobileClose = ref(null)
+const platformRoutes = ['/customer-platform-unpaid', '/customer-platform-detail']
 
-function toggleMobileMenu() {
-  mobileMenuOpen.value = !mobileMenuOpen.value
+async function openMobileMenu() {
+  mobileMenuOpen.value = true
+  await nextTick()
+  mobileClose.value?.focus()
+}
+
+async function dismissMobileMenu() {
+  if (!mobileMenuOpen.value) return
+  closeMobileMenu()
+  await nextTick()
+  mobileTrigger.value?.focus()
 }
 
 function closeMobileMenu() {
@@ -223,6 +238,7 @@ const roleLabel = (r) => ROLE_LABEL[r] || ''
 const biz = useBizStore()
 const router = useRouter()
 const route = useRoute()
+watch(() => route.path, closeMobileMenu)
 
 const { username, role, roleText, isAdmin, isMember, resetAuth } = useAuth()
 
@@ -320,7 +336,7 @@ async function switchTo(target) {
   refreshSaved()
   ElMessage.success(`已切换为 ${username.value}`)
   // 与登录页保持一致：成员落到「我的业绩」，其余回首页
-  router.replace(role.value === 'member' ? '/my-performance' : '/')
+  router.replace(accountLanding(username.value, role.value === 'member' ? '/my-performance' : '/'))
 }
 
 // 路由守卫把「角色不够」的访问弹回首页时会带上 denied，这里给出明确原因，
@@ -351,141 +367,82 @@ watch(username, refreshSaved)
 </script>
 
 <style scoped>
-.app-layout { height: 100vh; position: relative; }
-.sidebar { background-color: #001529; color: white; }
-/* 菜单变成三层后按默认缩进会挤，这里把缩进收窄，长标题才放得下 248px 的侧边栏 */
+.app-layout { height: 100vh; height: 100dvh; position: relative; }
+.workspace { min-width: 0; flex-direction: column; }
+.sidebar {
+  color: #dce9ec;
+  background: #102935;
+  border-right: 1px solid #1c3b48;
+  overflow: auto;
+}
+.brand { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 66px; padding: 12px 15px; border-bottom: 1px solid #2d4652; }
+.brand-link { display: flex; align-items: center; gap: 9px; color: #fff; text-decoration: none; min-width: 0; }
+.brand-mark { display: grid; place-items: center; width: 32px; height: 32px; color: #eafffa; background: #216864; border-radius: 8px; flex: none; }
+.brand-title { font-weight: 650; font-size: 15px; }
+.sidebar.narrow .brand { justify-content: center; padding-inline: 0; }
 .sidebar :deep(.el-menu) {
-  --el-menu-base-level-padding: 18px;
-  --el-menu-level-padding: 14px;
-  border-right: none;
+  --el-menu-bg-color: #102935;
+  --el-menu-text-color: #d0e0e6;
+  --el-menu-active-color: #fff;
+  --el-menu-hover-bg-color: #20404d;
+  --el-menu-base-level-padding: 12px;
+  --el-menu-level-padding: 12px;
+  border: 0;
 }
-.logo {
-  height: 60px;
-  line-height: 60px;
-  padding-left: 20px;
-  font-weight: bold;
-  background: #002140;
-  color: #fff;
-  font-size: 15px;
+.sidebar > :deep(.el-menu) { width: auto; padding: 6px 8px 12px; }
+.sidebar :deep(.el-menu-item-group__title) { padding: 11px 12px 6px; color: #9eb7c2; font-size: 11px; }
+.sidebar :deep(.el-menu-item), .sidebar :deep(.el-sub-menu__title) { height: 38px; line-height: 38px; border-radius: 7px; margin-bottom: 3px; }
+.sidebar :deep(.el-menu-item), .sidebar :deep(.el-sub-menu__title) {
+  transition: background-color 160ms ease, box-shadow 160ms ease, transform 160ms ease;
 }
-/* 图标模式（768–1199）：logo 只留符号并居中 */
-.sidebar.narrow .logo {
-  padding-left: 0;
-  text-align: center;
+.sidebar :deep(.el-menu-item.is-active) {
+  background: linear-gradient(105deg, #2d6269, #214852);
+  box-shadow: inset 3px 0 #82d5c6, inset 0 1px 0 #ffffff22;
+  font-weight: 600;
 }
-.topbar {
-  background: #fff;
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  border-bottom: 1px solid #eee;
+.sidebar :deep(.el-menu-item:focus-visible), .sidebar :deep(.el-sub-menu__title:focus-visible) {
+  outline: 2px solid #a4e5dc;
+  outline-offset: -2px;
 }
-.breadcrumb {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  color: #606266;
-  font-size: 14px;
-}
-.topbar-right {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  font-size: 14px;
-  color: #606266;
-}
-.user { color: #606266; }
-.user-trigger {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  cursor: pointer;
-  color: #606266;
-  outline: none;
-}
-.user-trigger:hover { color: #409eff; }
-.role-tag { transform: scale(0.92); }
-.caret { font-size: 12px; }
-.content { background: #f0f2f5; padding: 20px; }
-
-/* 移动端汉堡按钮 */
-.mobile-menu-btn {
-  display: none;
-  position: fixed;
-  top: 10px;
-  left: 10px;
-  z-index: 1000;
-  width: 40px;
-  height: 40px;
-  background: #001529;
-  border-radius: 4px;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
-}
-.mobile-menu-btn .el-icon {
-  color: #fff;
-  font-size: 20px;
-}
-
-/* 移动端遮罩层 */
-.mobile-overlay {
-  display: none;
-  position: fixed;
-  top: 0;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  background: rgba(0, 0, 0, 0.5);
-  z-index: 999;
-}
-.mobile-overlay-active {
-  display: block;
-}
-
-/* 移动端响应式 */
-@media (max-width: 768px) {
-  .mobile-menu-btn {
-    display: flex;
+@media (hover: hover) and (pointer: fine) {
+  .sidebar :deep(.el-menu-item:not(.is-active):hover), .sidebar :deep(.el-sub-menu__title:hover) {
+    box-shadow: inset 0 1px 0 #ffffff20;
   }
-
-  .sidebar {
-    position: fixed;
-    top: 0;
-    left: -248px;
-    width: 248px;
-    height: 100vh;
-    z-index: 1001;
-    transition: left 0.3s ease;
-  }
-
-  .sidebar.mobile-open {
-    left: 0;
-  }
-
-  .topbar {
-    padding-left: 50px; /* 为汉堡按钮留出空间 */
-  }
-
-  /* 移动端隐藏不必要的元素 */
-  .role-tag {
-    display: none;
-  }
-
-  /* 移动端调整内容区域 */
-  .content {
-    padding: 10px;
-  }
-
-  /* 移动端调整表格 */
-  :deep(.el-table) {
-    font-size: 12px;
-  }
-
-  :deep(.el-table th),
-  :deep(.el-table td) {
-    padding: 8px 4px !important;
-  }
+  .sidebar :deep(.el-menu-item:active), .sidebar :deep(.el-sub-menu__title:active) { transform: scale(.985); }
+}
+.sidebar :deep(.el-menu-item .el-icon), .sidebar :deep(.el-sub-menu__title .el-icon) { margin-right: 9px; }
+.sidebar.narrow :deep(.el-menu-item-group__title) { padding: 0; height: 0; overflow: hidden; }
+.sidebar.narrow :deep(.el-menu-item-group + .el-menu-item-group) { margin-top: 10px; padding-top: 8px; border-top: 1px solid #2d4652; }
+.sidebar.narrow :deep(.el-menu-item > .el-menu-tooltip__trigger), .sidebar.narrow :deep(.el-sub-menu__title) { justify-content: center; padding-inline: 0; }
+.sidebar.narrow :deep(.el-menu-item .el-icon), .sidebar.narrow :deep(.el-sub-menu__title .el-icon) { margin-right: 0; }
+.topbar { --el-header-height: 58px; display: flex; align-items: center; justify-content: space-between; gap: 12px; background: #fff; border-bottom: 1px solid #dce5e9; padding-inline: 22px; }
+.topbar-title, .topbar-right, .user-trigger { display: flex; align-items: center; min-width: 0; }
+.topbar-title { gap: 8px; }
+.breadcrumb { font-size: 15px; color: #243b49; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.topbar-right { gap: 10px; flex-shrink: 0; }
+.user-trigger, .mobile-menu-btn, .mobile-close { border: 1px solid transparent; border-radius: 7px; background: transparent; color: inherit; cursor: pointer; }
+.user-trigger { gap: 6px; color: #355360; padding: 4px 6px; }
+.user-trigger:hover, .mobile-menu-btn:hover { background: #eaf2f4; }
+.account-name { max-width: 14ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.caret { font-size: 11px; }
+.content { min-width: 0; background: #f1f5f6; padding: clamp(12px, 1.5vw, 24px); }
+.content :deep(.el-table td.el-table__cell) { transition: none; }
+.mobile-menu-btn, .mobile-close { display: grid; place-items: center; width: 34px; height: 34px; flex: none; }
+.mobile-close { color: #fff; }
+.mobile-close:hover { background: #20404d; }
+.mobile-overlay { position: fixed; inset: 0; background: rgba(10, 30, 41, 0.48); z-index: 999; }
+@media (max-width: 767px) {
+  .sidebar { position: fixed; inset: 0 auto 0 0; z-index: 1001; transform: translateX(-100%); transition: transform 180ms ease; }
+  .sidebar.mobile-open { transform: translateX(0); }
+  .topbar { gap: 4px; padding-inline: 8px; }
+  .topbar-right { gap: 4px; }
+  .breadcrumb { font-size: 13px; }
+  .account-name { max-width: 6ch; }
+  .role-tag { display: none; }
+  .content { padding: 10px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sidebar, .sidebar :deep(.el-menu-item), .sidebar :deep(.el-sub-menu__title) { transition: none; }
+  .sidebar :deep(.el-menu-item:active), .sidebar :deep(.el-sub-menu__title:active) { transform: none; }
 }
 </style>

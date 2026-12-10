@@ -1,24 +1,26 @@
 <template>
-  <div class="container" ref="pageRef" v-loading="loading">
-    <PageHeader ref="headerRef" title="我的业绩" sub="选择你的业务员姓名，自动过滤所有数据">
+  <div class="container" ref="pageRef" v-loading="loading" lang="zh-CN" translate="no">
+    <PageHeader title="我的业绩">
       <!-- 导出区域：这一页是业务员拿去汇报用的，图片直接发出去、Excel 留着自己再算。
            没有数据时按钮置灰（导出一张空表没有意义）。 -->
       <el-tooltip :disabled="canExport" content="当前账号没有导出权限，请联系管理员" placement="top">
-        <span class="no-export" style="display: inline-flex; gap: 8px">
+        <span class="report-actions no-export">
           <el-button
+            v-glass-motion class="glass-motion"
             type="primary"
             plain
             :loading="exportingImg"
-            :disabled="!selectedSalesperson || !hasAnyData || !canExport"
+            :disabled="loading || detailLoading || !selectedSalesperson || !hasAnyData || !canExport"
             @click="onExportImage"
           >
             <el-icon v-if="!exportingImg" style="margin-right: 4px"><Picture /></el-icon>
             {{ exportingImg ? '生成中…' : '导出图片' }}
           </el-button>
           <el-button
+            v-glass-motion class="glass-motion"
             type="primary"
             :loading="exportingXlsx"
-            :disabled="!selectedSalesperson || !hasAnyData || !canExport"
+            :disabled="loading || detailLoading || !selectedSalesperson || !hasAnyData || !canExport"
             @click="onExportExcel"
           >
             <el-icon v-if="!exportingXlsx" style="margin-right: 4px"><Download /></el-icon>
@@ -28,40 +30,21 @@
       </el-tooltip>
     </PageHeader>
 
-    <!-- ====== 业务员选择 ====== -->
-    <el-card shadow="never" class="select-card">
-      <div class="select-row">
-        <span class="label">当前查看：</span>
-        <el-select
-          v-model="selectedSalesperson"
-          placeholder="选择业务员"
-          size="large"
-          filterable
-          clearable
-          style="width: 240px"
-          @change="onSalespersonChange"
-        >
-          <el-option
-            v-for="sp in salespersonList"
-            :key="sp.name"
-            :label="sp.name"
-            :value="sp.name"
-          />
+    <section class="performance-filters glass-controls" aria-label="业绩筛选">
+      <label class="filter-field">
+        <span>业务员</span>
+        <el-select v-model="selectedSalesperson" placeholder="选择业务员" filterable clearable
+          popper-class="finance-glass-popover" @change="onSalespersonChange">
+          <el-option v-for="sp in salespersonList" :key="sp.name" :label="sp.name" :value="sp.name" />
         </el-select>
-        <el-tag v-if="selectedSalesperson" type="success" size="large" class="current-tag">
-          {{ selectedSalesperson }}
-        </el-tag>
-        <el-tag v-else type="info" size="large">全部业务员</el-tag>
-        <span class="muted" style="margin-left: 8px;">共 {{ salespersonList.length }} 人</span>
-      </div>
-    </el-card>
-
-    <!-- ====== 业务类型切换 ====== -->
-    <el-radio-group v-model="currentBiz" class="biz-switch" size="default" @change="onBizChange">
-      <el-radio-button value="billed_unpaid">已开票未回款</el-radio-button>
-      <el-radio-button value="shipped_uninvoiced">已发货未开票</el-radio-button>
-      <el-radio-button value="customer_platform">客户未回款到平台</el-radio-button>
-    </el-radio-group>
+      </label>
+      <el-radio-group v-model="currentBiz" class="biz-switch glass-segments" aria-label="业务类型" @change="onBizChange">
+        <GlassSelection :index="businessTabs.indexOf(currentBiz)" />
+        <el-radio-button value="billed_unpaid">已开票未回款</el-radio-button>
+        <el-radio-button value="shipped_uninvoiced">已发货未开票</el-radio-button>
+        <el-radio-button value="customer_platform">客户未回款到平台</el-radio-button>
+      </el-radio-group>
+    </section>
 
     <!-- ====== 空状态 ====== -->
     <el-empty v-if="!loading && !selectedSalesperson" description="请先选择业务员">
@@ -81,32 +64,32 @@
     <!-- ====== 已开票 / 已发货 的 4 张指标卡 ======
          只在非客户平台标签下出现。这三个业务类型的口径完全不同（来源表都不是同一张），
          以前无论切到哪个标签都显示这一排「已开票」数字，会让人以为客户平台也这么大金额。 -->
-    <el-row :gutter="16" class="cards" v-if="currentBiz !== 'customer_platform' && mySummary.hasData">
-      <el-col :xs="12" :sm="12" :md="6">
+    <section class="cards" aria-label="业绩指标" v-if="currentBiz !== 'customer_platform' && mySummary.hasData">
+      <div class="metric">
         <div class="card">
           <div class="card-label">{{ bizLabel }}总额（元）</div>
           <div class="card-value amount">{{ fmt(mySummary.total) }}</div>
           <div class="card-sub">{{ mySummary.snapshotDate || '暂无数据' }}</div>
         </div>
-      </el-col>
-      <el-col :xs="12" :sm="12" :md="6">
+      </div>
+      <div class="metric">
         <div class="card">
           <div class="card-label">3个月以上{{ agingVerb }}（元）</div>
           <div class="card-value amount warning">{{ fmt(mySummary.over3m) }}</div>
           <div class="card-sub">占比 {{ (mySummary.over3mRatio * 100).toFixed(1) }}%</div>
         </div>
-      </el-col>
-      <el-col :xs="12" :sm="12" :md="6">
+      </div>
+      <div class="metric">
         <div class="card">
           <div class="card-label">单据数</div>
           <div class="card-value">{{ mySummary.invoiceCount }}</div>
           <div class="card-sub">{{ mySummary.customerCount }} 个客户</div>
         </div>
-      </el-col>
+      </div>
       <!-- 第 4 张卡：排名 + 较上一期（2026-10-10 使用者定，替换原「单均金额」）
            上行名次、下行对比。对比基准是「上一个可用批次」而不是「昨天」——
            同步不是每天都有（国庆断档、客户平台周更），写死「昨日」会得出假 0。 -->
-      <el-col :xs="12" :sm="12" :md="6">
+      <div class="metric">
         <div class="card">
           <div class="card-label">排名</div>
           <div class="card-value" v-if="myRank">第 {{ myRank.position }} / {{ myRank.of }} 名</div>
@@ -119,19 +102,19 @@
             <span v-if="myRank">占 {{ (myRank.share * 100).toFixed(1) }}%</span>
           </div>
         </div>
-      </el-col>
-    </el-row>
+      </div>
+    </section>
 
     <!-- ====== 客户平台的 4 张指标卡 ====== -->
-    <el-row :gutter="16" class="cards" v-if="currentBiz === 'customer_platform' && cpSummary.total > 0">
-      <el-col :xs="12" :sm="12" :md="6">
+    <section class="cards" aria-label="业绩指标" v-if="currentBiz === 'customer_platform' && cpSummary.total > 0">
+      <div class="metric">
         <div class="card">
           <div class="card-label">客户未回款到平台（元）</div>
           <div class="card-value amount">{{ fmt(cpSummary.total) }}</div>
           <div class="card-sub">{{ cpSummary.snapshotDate || '暂无数据' }}</div>
         </div>
-      </el-col>
-      <el-col :xs="12" :sm="12" :md="6">
+      </div>
+      <div class="metric">
         <div class="card">
           <div class="card-label">较上期（元）</div>
           <div class="card-value" :class="cpDeltaClass">{{ cpDeltaText }}</div>
@@ -142,8 +125,8 @@
             <template v-else>暂无上期可比数据</template>
           </div>
         </div>
-      </el-col>
-      <el-col :xs="12" :sm="12" :md="6">
+      </div>
+      <div class="metric">
         <div class="card">
           <!-- 后端字段是 orderCount（订单行数），原先写 invoiceCount 取不到值，
                卡片恒显示 0，看起来像「没有单」 -->
@@ -151,15 +134,15 @@
           <div class="card-value">{{ cpSummary.orderCount ?? 0 }}</div>
           <div class="card-sub">{{ cpSummary.platformCount || 0 }} 个平台</div>
         </div>
-      </el-col>
-      <el-col :xs="12" :sm="12" :md="6">
+      </div>
+      <div class="metric">
         <div class="card">
           <div class="card-label">客户数</div>
           <div class="card-value">{{ cpSummary.customerCount || 0 }}</div>
           <div class="card-sub">涉及客户</div>
         </div>
-      </el-col>
-    </el-row>
+      </div>
+    </section>
 
     <!-- ====== 账龄分布 ======
          2026-10-19 按使用者要求去掉这张独立的账龄分布卡：
@@ -168,10 +151,10 @@
          账龄改为客户平台订单明细里的「账龄」列（后端 /customer-platform-unpaid/detail 现算）。 -->
 
     <!-- ====== 明细表格 ====== -->
-    <el-card class="block" shadow="never" v-if="detailRows.length > 0 && currentBiz !== 'customer_platform'">
+    <el-card class="block" shadow="never" v-if="hasAnyData && currentBiz !== 'customer_platform'">
       <template #header>
         <div class="card-head">
-          <b>我的明细</b>
+          <h2>我的明细</h2>
           <div class="head-right">
             <el-select
               v-model="selectedCustomer"
@@ -191,11 +174,12 @@
               共 {{ detailTotal }} 条 · 合计 <b class="amount">{{ fmt(detailSum) }}</b> 元<template
                 v-if="detailOver3m"
               >（其中 3个月以上 <b class="amount warning">{{ fmt(detailOver3m) }}</b>）</template>
+              <template v-if="activeTotal > pageSize"> · 第 {{ page }} / {{ totalPages }} 页</template>
             </span>
           </div>
         </div>
       </template>
-      <el-table :data="detailRows" border size="small" :header-cell-style="{ background: '#2c3e50', color: '#fff' }">
+      <el-table v-loading="detailLoading" :data="detailRows" border size="small" empty-text="没有符合条件的明细" class="performance-table">
         <!-- 列宽按内容实测值重排（2026-10-10）：
              原来「单据编号」富余 44px、「备注」富余一大截，而「客户名称」只有 180px、
              实际最长要 239px（如「招行宁波分行-信用卡部周黎俊」）⇒ 客户名被截断。
@@ -252,13 +236,17 @@
           </template>
         </el-table-column>
       </el-table>
+      <div v-if="activeTotal > pageSize" class="performance-pagination no-export">
+        <el-pagination :current-page="page" :page-size="pageSize" :total="activeTotal"
+          layout="prev, pager, next" :pager-count="5" small background @current-change="onPageChange" />
+      </div>
     </el-card>
 
     <!-- ====== 客户平台订单明细 ====== -->
-    <el-card class="block" shadow="never" v-if="currentBiz === 'customer_platform' && cpDetailRows.length > 0">
+    <el-card class="block" shadow="never" v-if="hasAnyData && currentBiz === 'customer_platform'">
       <template #header>
         <div class="card-head">
-          <b>客户平台订单明细</b>
+          <h2>客户平台订单明细</h2>
           <div class="head-right">
             <el-select
               v-model="selectedCustomer"
@@ -275,12 +263,13 @@
               <el-option v-for="c in customerList" :key="c" :label="c" :value="c" />
             </el-select>
             <span class="head-sub">
-              共 {{ cpDetailRows.length }} 条 · 合计 <b class="amount">{{ fmt(cpDetailSum) }}</b> 元
+              共 {{ cpDetailTotal }} 条 · 合计 <b class="amount">{{ fmt(cpDetailSum) }}</b> 元
+              <template v-if="activeTotal > pageSize"> · 第 {{ page }} / {{ totalPages }} 页</template>
             </span>
           </div>
         </div>
       </template>
-      <el-table :data="cpDetailRows" border size="small" :header-cell-style="{ background: '#2c3e50', color: '#fff' }">
+      <el-table v-loading="detailLoading" :data="cpDetailRows" border size="small" empty-text="没有符合条件的明细" class="performance-table">
         <el-table-column prop="orderDate" label="下单日期" width="110" align="center" />
         <el-table-column prop="orderNo" label="订单编号" min-width="200" show-overflow-tooltip />
         <el-table-column prop="platform" label="平台" width="120" align="center" show-overflow-tooltip />
@@ -328,13 +317,17 @@
           </template>
         </el-table-column>
       </el-table>
+      <div v-if="activeTotal > pageSize" class="performance-pagination no-export">
+        <el-pagination :current-page="page" :page-size="pageSize" :total="activeTotal"
+          layout="prev, pager, next" :pager-count="5" small background @current-change="onPageChange" />
+      </div>
     </el-card>
   </div>
 </template>
 
 <script setup>
-import { ref, computed, onMounted, watch, nextTick } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ref, computed, onMounted, nextTick } from 'vue'
+import { ElMessage, ElPagination, ElTable, ElTableColumn } from 'element-plus'
 import { Picture, Download, Filter } from '@element-plus/icons-vue'
 import { toPng } from 'html-to-image'
 import { captureWithFullWidth } from '@/utils/exportSize'
@@ -344,6 +337,9 @@ import { loadAuth, useAuth } from '@/composables/useAuth'
 import PageHeader from '@/components/PageHeader.vue'
 // 与其它看板页保持一致：30 秒静默刷新（这页以前漏了，只有它不自动更新）
 import { useAutoRefresh } from '@/composables/useAutoRefresh'
+import { reuseJson } from '@/utils/reuseJson'
+import { vGlassMotion } from '@/utils/glassMotion'
+import GlassSelection from '@/components/GlassSelection.vue'
 
 // 导出权限：与「明细查询」页用同一套判断（管理员与成员都能导，
 // 将来若要收紧，改 useAuth 里的 CAN_EXPORT 即可，这里不用动）
@@ -356,6 +352,7 @@ const exportingXlsx = ref(false)
 
 const loading = ref(true)
 const currentBiz = ref('billed_unpaid')
+const businessTabs = ['billed_unpaid', 'shipped_uninvoiced', 'customer_platform']
 const selectedSalesperson = ref('')
 const salespersonList = ref([])
 // 客户筛选：只列「当前业务员 × 当前业务线」名下的客户，见 loadCustomerList
@@ -371,11 +368,21 @@ const detailSum = ref(0)
 const detailOver3m = ref(0)
 const cpDetailRows = ref([])
 const cpDetailSum = ref(0)
+const cpDetailTotal = ref(0)
+const page = ref(1)
+const pageSize = 50
+const activeTotal = computed(() => currentBiz.value === 'customer_platform' ? cpDetailTotal.value : detailTotal.value)
+const totalPages = computed(() => Math.ceil(activeTotal.value / pageSize))
+const detailLoading = ref(false)
+let detailRequest = 0
+let overviewRequest = 0
+let salespersonRequest = 0
 
 // ========== 工具函数 ==========
+const amountFormatter = new Intl.NumberFormat('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 function fmt(val) {
   if (val == null) return '—'
-  return Number(val).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+  return amountFormatter.format(Number(val))
 }
 
 /** 元 → 万元（保留 2 位），用于较上期这类对比读数 */
@@ -604,6 +611,7 @@ function normAccounts(list) {
  */
 async function loadSalespersonList() {
   const biz = currentBiz.value
+  const generation = ++salespersonRequest
   try {
     let names = []
     if (biz === 'customer_platform') {
@@ -614,12 +622,15 @@ async function loadSalespersonList() {
       const res = await request.get('/filters', { params: { bizType: biz } }).catch(() => ({}))
       names = normAccounts(res.salespeople).map((r) => r.name)
     }
+    if (generation !== salespersonRequest) return false
     salespersonList.value = [...new Set(names.filter(Boolean))]
       .sort((a, b) => String(a).localeCompare(String(b), 'zh-Hans-CN'))
       .map((name) => ({ name, department: '' }))
   } catch {
+    if (generation !== salespersonRequest) return false
     salespersonList.value = []
   }
+  return true
 }
 
 /**
@@ -629,166 +640,136 @@ async function loadSalespersonList() {
  * 两条线的取数方式不同（客户平台是另一张表、另一套客户字段），所以分两条路走；
  * 客户口径与明细页保持同一套，否则选出来的名字在明细里一行都匹配不到。
  */
-async function loadCustomerList() {
-  const sp = selectedSalesperson.value || ''
-  if (!sp) {
-    customerList.value = []
-    return
-  }
+async function loadCustomerList(bizType, salesperson, generation) {
   try {
-    if (currentBiz.value === 'customer_platform') {
-      const res = await request.get('/customer-platform-unpaid/customers', { params: { salesperson: sp } })
-      customerList.value = res.customers || []
-    } else {
-      const res = await request.get('/filters', { params: { bizType: currentBiz.value, salesperson: sp } })
-      customerList.value = (res.customers || []).filter(Boolean)
+    const res = bizType === 'customer_platform'
+      ? await request.get('/customer-platform-unpaid/customers', { params: { salesperson } })
+      : await request.get('/filters', { params: { bizType, salesperson } })
+    if (generation === overviewRequest) customerList.value = reuseJson(customerList.value, (res.customers || []).filter(Boolean))
+  } catch {
+    // Keep the last options if a background refresh fails.
+  }
+}
+
+async function loadSummary(bizType, salesperson, generation) {
+  const platform = bizType === 'customer_platform'
+  const summary = platform ? cpSummary : mySummary
+  try {
+    const result = platform
+      ? await request.get('/customer-platform-unpaid/summary', { params: { salesperson } })
+      : await request.get('/summary', { params: { bizType, salesperson } })
+    if (generation === overviewRequest) summary.value = reuseJson(summary.value, result || {})
+  } catch {
+    // Keep the last summary if a background refresh fails.
+  }
+}
+
+async function loadDetail(silent = false) {
+  const salesperson = selectedSalesperson.value
+  if (!salesperson) return
+  const bizType = currentBiz.value
+  const requestedPage = page.value
+  const generation = ++detailRequest
+  const platform = bizType === 'customer_platform'
+  const rows = platform ? cpDetailRows : detailRows
+  const total = platform ? cpDetailTotal : detailTotal
+  const sum = platform ? cpDetailSum : detailSum
+  if (!silent) detailLoading.value = true
+  try {
+    const params = { salesperson, customer: selectedCustomer.value || '', page: requestedPage, pageSize }
+    const result = platform
+      ? await request.get('/customer-platform-unpaid/detail', { params })
+      : await request.get('/detail', { params: { bizType, ...params } })
+    if (generation !== detailRequest) return
+    const nextRows = result.records || []
+    const nextTotal = Number(result.total ?? nextRows.length)
+    const lastPage = Math.max(1, Math.ceil(nextTotal / pageSize))
+    if (requestedPage > lastPage) {
+      page.value = lastPage
+      return await loadDetail(silent)
     }
+    rows.value = reuseJson(rows.value, nextRows)
+    total.value = nextTotal
+    sum.value = Number(result.sumTotal || 0)
+    if (!platform) detailOver3m.value = Number(result.sumColumns?.over3m || 0)
   } catch {
-    customerList.value = []
+    if (generation !== detailRequest || silent) return
+    rows.value = []
+    total.value = 0
+    sum.value = 0
+    if (!platform) detailOver3m.value = 0
+  } finally {
+    if (generation === detailRequest) detailLoading.value = false
   }
 }
 
-async function loadSummary() {
-  const sp = selectedSalesperson.value || ''
-  try {
-    mySummary.value = await request.get('/summary', {
-      params: { bizType: currentBiz.value, salesperson: sp },
-    })
-  } catch {
-    mySummary.value = { hasData: false }
-  }
-}
-
-async function loadDetail() {
-  const sp = selectedSalesperson.value || ''
-  if (!sp) {
-    detailRows.value = []
-    detailTotal.value = 0
-    detailSum.value = 0
-    detailOver3m.value = 0
-    return
-  }
-  try {
-    const res = await request.get('/detail', {
-      params: {
-        bizType: currentBiz.value,
-        salesperson: sp,
-        // 空串后端会当没传处理，不必特意删 key
-        customer: selectedCustomer.value || '',
-        page: 1,
-        pageSize: 50,
-      },
-    })
-    detailRows.value = res.records || []
-    detailTotal.value = res.total || detailRows.value.length
-    // 合计用后端对「筛选全量」的聚合，不是本页 50 行之和 ——
-    // 否则筛到大客户时，翻页会让合计跟着变，看着像数字错了
-    detailSum.value = Number(res.sumTotal || 0)
-    detailOver3m.value = Number(res.sumColumns?.over3m || 0)
-  } catch {
-    detailRows.value = []
-    detailTotal.value = 0
-    detailSum.value = 0
-    detailOver3m.value = 0
-  }
-}
-
-async function loadCpSummary() {
-  const sp = selectedSalesperson.value || ''
-  try {
-    // 必须带上 salesperson：这是「我的业绩」页，卡片要跟选中的业务员走。
-    // 不带的话会拿到全公司数字，却顶着「客户平台未回款」的标签，误导使用者。
-    const res = await request.get('/customer-platform-unpaid/summary', { params: { salesperson: sp } })
-    cpSummary.value = res || { total: 0, snapshotDate: '' }
-  } catch {
-    cpSummary.value = { total: 0 }
-  }
-}
-
-async function loadCpDetail() {
-  const sp = selectedSalesperson.value || ''
-  if (!sp) {
-    cpDetailRows.value = []
-    cpDetailSum.value = 0
-    return
-  }
-  try {
-    const res = await request.get('/customer-platform-unpaid/detail', {
-      params: {
-        salesperson: sp,
-        customer: selectedCustomer.value || '',
-        page: 1,
-        pageSize: 50,
-      },
-    })
-    cpDetailRows.value = res.records || []
-    cpDetailSum.value = Number(res.sumTotal || 0)
-  } catch {
-    cpDetailRows.value = []
-    cpDetailSum.value = 0
-  }
-}
-
-async function loadData(silent) {
-  // 正在填备注时跳过后台静默刷新：30 秒一到把行整体换掉，输入到一半的内容会凭空消失
-  if (silent && (editingId.value !== null || cpEditingNo.value !== null)) return
-  // 没选人就不用请求任何业务数据；直接放行，让空状态露出来。
-  // （以前 loading 会一直挂着，遮罩盖住整页，空状态根本看不到）
-  if (!selectedSalesperson.value) {
-    mySummary.value = { hasData: false }
-    cpSummary.value = { total: 0, snapshotDate: '' }
-    detailRows.value = []
-    cpDetailRows.value = []
-    customerList.value = []
+async function loadData(silent = false) {
+  if (silent && (loading.value || detailLoading.value || exportingImg.value || editingId.value !== null || cpEditingNo.value !== null)) return
+  const salesperson = selectedSalesperson.value
+  const generation = ++overviewRequest
+  if (!salesperson) {
     loading.value = false
     return
   }
-  // 静默刷新（silent=true）不闪遮罩：后台每 30 秒重拉一次，不能每次都盖一层
+  const bizType = currentBiz.value
   if (!silent) loading.value = true
   try {
-    // 客户名单跟其它数据一起拉：它决定下拉里能选谁，分开拉会出现「先能选、随后又变空」
-    // （2026-10-19：账龄分布卡已取消，不再请求 /customer-platform-unpaid/aging，
-    //  账龄改由 /detail 每行直接返回，一次请求就够）
-    await Promise.all([loadSummary(), loadCpSummary(), loadCustomerList()])
-    if (currentBiz.value === 'customer_platform') {
-      await loadCpDetail()
-    } else {
-      await loadDetail()
-    }
+    await Promise.all([
+      loadSummary(bizType, salesperson, generation),
+      loadCustomerList(bizType, salesperson, generation),
+      loadDetail(silent),
+    ])
   } finally {
-    // 用 finally：任何一个请求抛错都不能把遮罩永久留在页面上
-    if (!silent) loading.value = false
+    if (generation === overviewRequest && !silent) loading.value = false
   }
+}
+
+function resetSelection() {
+  overviewRequest += 1
+  detailRequest += 1
+  detailLoading.value = false
+  selectedCustomer.value = ''
+  customerList.value = []
+  page.value = 1
+  mySummary.value = { hasData: false }
+  cpSummary.value = { total: 0 }
+  detailRows.value = []
+  cpDetailRows.value = []
+  detailTotal.value = 0
+  cpDetailTotal.value = 0
+  detailSum.value = 0
+  cpDetailSum.value = 0
+  detailOver3m.value = 0
+  resetNoteEdit()
 }
 
 function onSalespersonChange() {
-  // 换了人，上一位的客户选择对他没有意义；备注编辑态也要收掉（行都换人了）
-  selectedCustomer.value = ''
-  resetNoteEdit()
-  loadData()
+  resetSelection()
+  return loadData()
 }
 
 async function onBizChange() {
-  // 换了业务线，客户名单整套都变了
-  selectedCustomer.value = ''
-  resetNoteEdit()
-  // 业务员候选也按业务线重取（2026-10-24）：下拉只列这条线有的人
-  await loadSalespersonList()
-  // 当前选中的人如果这条线没有，清掉，避免停在一个查不到数据的名字上
-  if (
-    selectedSalesperson.value &&
-    !salespersonList.value.some((s) => s.name === selectedSalesperson.value)
-  ) {
+  resetSelection()
+  loading.value = true
+  salespersonList.value = []
+  if (!await loadSalespersonList()) return
+  if (!salespersonList.value.some((person) => person.name === selectedSalesperson.value)) {
     selectedSalesperson.value = ''
   }
-  loadData()
+  return loadData()
 }
 
-/** 客户筛选只影响明细表：上方 4 张卡是「我的」合计，不是某个客户的 */
 function onCustomerChange() {
   resetNoteEdit()
-  if (currentBiz.value === 'customer_platform') loadCpDetail()
-  else loadDetail()
+  page.value = 1
+  return loadDetail()
+}
+
+function onPageChange(nextPage) {
+  if (page.value === nextPage) return
+  resetNoteEdit()
+  page.value = nextPage
+  return loadDetail()
 }
 
 // ========== 导出 ==========
@@ -860,16 +841,16 @@ async function onExportExcel() {
     if (currentBiz.value === 'customer_platform') {
       await exportCustomerPlatformDetail(
         { salesperson: sp },
-        `我的业绩_${sp}_${label}_${date || '无日期'}_${cpDetailRows.value.length}行.xlsx`
+        `我的业绩_${sp}_${label}_${date || '无日期'}_${cpSummary.value.orderCount || cpDetailTotal.value}行.xlsx`
       )
-      ElMessage.success(`已导出 ${cpDetailRows.value.length} 行`)
+      ElMessage.success(`已导出 ${cpSummary.value.orderCount || cpDetailTotal.value} 行`)
     } else {
       await exportDetail(
         currentBiz.value,
         { salesperson: sp },
-        `我的业绩_${sp}_${label}_${date || '无日期'}_${detailTotal.value}行.xlsx`
+        `我的业绩_${sp}_${label}_${date || '无日期'}_${mySummary.value.invoiceCount || detailTotal.value}行.xlsx`
       )
-      ElMessage.success(`已导出 ${detailTotal.value} 行`)
+      ElMessage.success(`已导出 ${mySummary.value.invoiceCount || detailTotal.value} 行`)
     }
   } catch (err) {
     // 错误提示已由拦截器统一给出（含 blob 错误体解析）
@@ -893,163 +874,84 @@ useAutoRefresh(loadData)
 </script>
 
 <style scoped>
-.container { padding: 0; }
-/* 头部已交给 PageHeader 组件统一；容器不带内边距是这一页原有的版式，保留 */
-
-.select-card { margin-bottom: 16px; }
-.select-row { display: flex; align-items: center; gap: 12px; }
-.label { font-weight: 500; color: #606266; }
-.current-tag { margin-left: 8px; }
-
-.cards { margin: 16px 0; }
-/* ====== 核心指标卡片（圆角与灰阶对齐「数据总览」）====== */
-.card {
-  background: white;
-  border: 1px solid #ebeef5;
-  border-radius: 8px;
-  padding: 20px;
-  text-align: center;
-}
-.card-label { font-size: 14px; color: #909399; margin-bottom: 12px; }
-.card-value { font-size: 26px; font-weight: 700; color: #303133; line-height: 1.2; }
-/* 金额用全站统一的语义色（与数据总览/明细一致） */
-.card-value.amount { color: #f56c6c; }
-.card-value.amount.warning { color: #e6a23c; }
-.card-sub { font-size: 12px; color: #c0c4cc; margin-top: 6px; }
-/* 较上期：涨红跌绿（全站金额语义色），持平走中性灰 */
-.card-value.is-down { color: #67c23a; }
-.card-value.is-flat { color: #909399; }
-/* 第 4 张卡副标题里的涨跌：同一个语义色，但小一档 */
-.card-sub .delta-up { color: #f56c6c; font-weight: 600; }
-.card-sub .delta-down { color: #67c23a; font-weight: 600; }
-.card-sub .delta-flat { color: #909399; font-weight: 600; }
-
-/* ====== 账龄分布（老 → 新）====== */
-.aging-block { margin-top: 16px; }
-.aging-list { display: flex; flex-direction: column; gap: 12px; }
-.aging-item {
-  display: grid;
-  grid-template-columns: 88px 1fr 140px 120px;
+.container { min-width: 0; color: #263f4d; }
+.report-actions { display: inline-flex; gap: 8px; }
+.report-actions :deep(.el-button) { margin-left: 0; }
+.performance-filters {
+  display: flex;
   align-items: center;
-  gap: 12px;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 20px;
+  padding: 10px 14px;
+  border: 1px solid #dce5e9;
+  border-radius: 8px;
+  background: #fff;
 }
-.aging-item.is-warn .aging-name { color: #f56c6c; font-weight: 600; }
-.aging-name { font-size: 14px; color: #606266; white-space: nowrap; }
-.aging-bar {
-  height: 10px;
-  border-radius: 5px;
-  background: #f0f2f5;
-  overflow: hidden;
+.filter-field { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 13px; }
+.filter-field span { flex-shrink: 0; }
+.filter-field :deep(.el-select) { width: min(190px, 60vw); }
+.biz-switch { --glass-count: 3; max-width: 100%; }
+.cards {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin-top: 12px;
+  border: 1px solid #dce5e9;
+  border-radius: 8px;
+  background: #fff;
 }
-.aging-bar > i {
-  display: block;
-  height: 100%;
-  border-radius: 5px;
-  transition: width 0.4s ease;
+.metric + .metric { border-left: 1px solid #e0e9ec; }
+.card { padding: 11px 14px; }
+.card-label { font-size: 12px; color: #4c6677; }
+.card-value {
+  margin-top: 4px;
+  color: #263f4d;
+  font-size: clamp(17px, 2vw, 25px);
+  font-weight: 700;
+  line-height: 1.25;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
 }
-.aging-amount { text-align: right; font-size: 15px; font-weight: 600; }
-.aging-sub { font-size: 12px; color: #909399; text-align: right; white-space: nowrap; }
-
-.block { margin-top: 16px; }
-.card-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
-/* 卡片标题右侧：客户筛选 + 条数/合计。单独包一层，免得 space-between 把它们拉到两边 */
-.head-right { display: flex; align-items: center; gap: 12px; min-width: 0; }
-/* 客户筛选做成「按钮」观感 —— 卡片标题里放个淡输入框太容易被忽略，
-   填充底色 + 描边 + 加粗，一眼看出这是个能点的筛选项。空着时显示「按客户筛选」。 */
-.cust-filter { width: 230px; flex: 0 0 auto; }
-.cust-filter :deep(.el-select__wrapper) {
-  background-color: #ecf5ff;
-  box-shadow: 0 0 0 1px #a0cfff inset;
-  font-weight: 600;
-}
-.cust-filter :deep(.el-select__wrapper:hover) {
-  background-color: #d9ecff;
-  box-shadow: 0 0 0 1px #409eff inset;
-}
-.cust-filter :deep(.el-select__wrapper.is-focused) {
-  box-shadow: 0 0 0 1px #409eff inset;
-}
-.cust-filter :deep(.el-select__prefix) { color: #409eff; }
-.cust-filter :deep(.el-select__placeholder) { color: #409eff; }
-.head-sub { font-size: 13px; color: #909399; }
-
-.amount { color: #f56c6c; font-weight: 600; }
-.amount.warning { color: #e6a23c; }
-
-/* 备注（跟进情况）：空着时是可点的浅色提示，填了之后变深；
-   悬停加下划线 + 主题蓝，让人一眼看出「这一格能写」——
-   与「明细查询」页同一套样式，两页观感一致。 */
-.note { color: #909399; font-size: 13px; }
-.note-editable { color: #409eff; cursor: pointer; }
-.note-editable:hover { text-decoration: underline; }
-/* 空值（如地区/行系没数据）灰显「—」，与「明细查询」页一致 */
-.date-missing { color: #c0c4cc; }
-
-/* 明细表：单元格一律不换行 —— 宽度不够就让表格横向滚动，而不是折行把行高搞乱 */
-:deep(.el-table .cell) { white-space: nowrap; }
-/* 但备注编辑框必须能换行：white-space 会继承下来，长句子会被压成一行、autosize 也量不准高度 */
-:deep(.el-textarea__inner) { white-space: pre-wrap; }
-
-/* 业务类型切换与表格的收尾规范 */
-.biz-switch { margin: 16px 0; }
-/* 等宽数字：日期 / 编号 / 金额竖着能对齐，便于扫读比大小 */
-:deep(.el-table td .cell) {
+.amount { color: #146663; font-weight: 650; font-variant-numeric: tabular-nums; }
+.amount.warning { color: #92510f; }
+.card-sub { min-height: 1em; color: #536c79; font-size: 12px; margin-top: 4px; }
+.card-value.is-down, .card-sub .delta-down { color: #237a48; }
+.card-value.is-up, .card-sub .delta-up { color: #ac3941; }
+.card-value.is-flat, .card-sub .delta-flat { color: #536c79; }
+.block { margin-top: 12px; border-color: #dce5e9; border-radius: 8px; }
+.block :deep(.el-card__header) { padding: 10px 14px; }
+.block :deep(.el-card__body) { padding: 0; }
+.card-head { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px 14px; }
+.card-head h2 { margin: 0; font-size: 15px; color: #263f4d; }
+.head-right { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; min-width: 0; }
+.cust-filter { width: min(185px, 100%); }
+.head-sub { font-size: 12px; color: #4c6677; }
+.performance-table {
+  --el-table-header-bg-color: #eaf1f3;
+  --el-table-header-text-color: #283e4b;
+  --el-table-row-hover-bg-color: #f0f6f7;
+  --el-table-border-color: #e0e9ec;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
+.performance-table :deep(.el-table__cell) { padding-block: 5px; }
+.performance-table :deep(.cell) { white-space: nowrap; }
+.performance-table :deep(.el-textarea__inner) { white-space: pre-wrap; }
+.performance-pagination { display: flex; justify-content: flex-end; padding: 8px 14px; }
+.note { color: #526875; }
+.note-editable { color: #146663; cursor: pointer; }
+.note-editable:hover { text-decoration: underline; }
+.date-missing { color: #738694; }
+.empty-tip { text-align: left; font-size: 13px; color: #536c79; }
+.muted { color: #536c79; }
 
-.empty-tip { text-align: left; font-size: 14px; color: #6b7280; margin-top: 12px; }
-.muted { color: #909399; font-size: 13px; }
-
-/* 移动端适配 */
 @media (max-width: 768px) {
-  /* 头部字号/间距由 PageHeader 组件自己处理 */
-
-  .select-card { margin-bottom: 12px; }
-  .select-row { flex-wrap: wrap; gap: 8px; }
-  .label { font-size: 13px; white-space: nowrap; }
-  .current-tag { margin-left: 0; flex-shrink: 0; }
-
-  .cards { margin: 12px 0; }
-  /* 移动端改为 2 列布局，避免卡片挤在一起 */
-  :deep(.el-col) { margin-bottom: 8px; }
-  .card {
-    padding: 14px 10px;
-    border-radius: 6px;
-  }
-  .card-label { font-size: 12px; margin-bottom: 6px; }
-  /* 金额字体缩小，避免移动端溢出 */
-  .card-value { font-size: 20px; line-height: 1.2; }
-  .card-sub { font-size: 11px; margin-top: 4px; word-break: break-all; }
-
-  .block { margin-top: 12px; }
-  .card-head { flex-direction: column; align-items: flex-start; gap: 4px; }
-  .head-right { flex-wrap: wrap; gap: 6px; }
-  .head-sub { font-size: 12px; }
-
-  .biz-switch { margin: 12px 0; }
-
-  /* 账龄条移动端改为两行：名称+金额 一行，进度条+占比 一行，
-     否则 4 列网格在窄屏会把金额挤成竖排 */
-  .aging-item {
-    grid-template-columns: 1fr auto;
-    grid-template-areas:
-      'name amount'
-      'bar  sub';
-    gap: 6px 10px;
-  }
-  .aging-name { grid-area: name; font-size: 13px; }
-  .aging-amount { grid-area: amount; font-size: 14px; }
-  .aging-bar { grid-area: bar; }
-  .aging-sub { grid-area: sub; font-size: 11px; }
-
-  /* 移动端表格横向滚动 */
-  :deep(.el-table) {
-    font-size: 11px;
-    min-width: 500px;
-  }
-  :deep(.el-table th),
-  :deep(.el-table td) {
-    padding: 6px 4px !important;
-  }
+  .performance-filters { padding: 9px; }
+  .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .metric:nth-child(odd) { border-left: 0; }
+  .metric:nth-child(n + 3) { border-top: 1px solid #e0e9ec; }
+  .card { padding: 9px; }
+  .biz-switch :deep(.el-radio-button__inner) { padding-inline: 7px; font-size: 11px; }
+  .block :deep(.el-card__header) { padding: 9px; }
 }
 </style>

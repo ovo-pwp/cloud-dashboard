@@ -7,6 +7,7 @@ import { pool, query, normalizeDate } from '../db/pool.js'
 import { PRODUCT_LINES } from '../services/productLines.js'
 import { ensureCustomerDailyTable } from '../services/customerDaily.js'
 import { toDateOnly } from '../utils/date.js'
+import { normalizeCustomerName, sourceCustomerNamesByLiveName } from '../utils/customerName.js'
 import {
   startSync,
   getSyncState,
@@ -700,6 +701,10 @@ function buildDetailFilter(req, batchId) {
   if (city) {
     params.push(city)
     conditions.push(`d.city = $${params.length}`)
+  }
+  // 与总览的账龄金额列使用同一口径，包含负数冲减。
+  if (req.query.agingBucket === 'over3m') {
+    conditions.push('d.amount_over3m <> 0')
   }
   if (agingCategory) {
     if (agingCategory === '未分类') {
@@ -2581,9 +2586,48 @@ router.get('/customer-debt', async (req, res, next) => {
       return res.json({ snapshotDate: null, summary: null, productLines: [], rows: [], productLineMeta: PRODUCT_LINES, depts: [] })
     }
 
+    // 用与单据入库相同的规则校对 WPS 客户名。原名能精确匹配时优先；
+    // 规范名对应多个快照客户时，不把别名金额自动分给任何一方。
+    const ids = [billedId || 0, shippedId || 0]
+    const { rows: customerNames } = await query(
+      `SELECT DISTINCT customer_name AS name, true AS live
+         FROM receivable_detail WHERE batch_id IN ($1, $2) AND customer_name IS NOT NULL
+       UNION
+       SELECT customer, false FROM customer_recon WHERE customer IS NOT NULL
+       UNION
+       SELECT customer, false FROM customer_invoice WHERE customer IS NOT NULL`,
+      ids,
+    )
+    const exactNames = new Set()
+    const normalizedNames = new Map()
+    for (const { name, live } of customerNames) {
+      if (!live) continue
+      exactNames.add(name)
+      const key = normalizeCustomerName(name).name
+      normalizedNames.set(key, normalizedNames.has(key) ? null : name)
+    }
+    const aliases = Object.fromEntries(customerNames.flatMap(({ name, live }) => {
+      if (live) return []
+      const target = exactNames.has(name) ? name : normalizedNames.get(normalizeCustomerName(name).name)
+      return target ? [[name, target]] : []
+    }))
+    const { rows: sourceNameEvidence } = await query(
+      `SELECT DISTINCT d.biz_type, d.doc_no, d.customer_name AS live_name, r.customer AS source_name
+         FROM receivable_detail d JOIN customer_recon r ON r.contract_no = d.doc_no
+        WHERE d.batch_id = $2 AND d.biz_type = 'shipped_uninvoiced'
+       UNION
+       SELECT DISTINCT d.biz_type, d.doc_no, d.customer_name, i.customer
+         FROM receivable_detail d JOIN customer_invoice i ON i.plan_no = d.doc_no
+        WHERE d.batch_id = $1 AND d.biz_type = 'billed_unpaid'`,
+      ids,
+    )
+    const sourceNames = sourceCustomerNamesByLiveName(sourceNameEvidence)
     const where = []
-    const params = []
-    if (q) { params.push(`%${q}%`); where.push(`live.customer_name ILIKE $${params.length}`) }
+    const params = [...ids, JSON.stringify(aliases), JSON.stringify(sourceNames)]
+    if (q) {
+      params.push(`%${q}%`)
+      where.push(`(live.customer_name ILIKE $${params.length} OR source_names.original_name ILIKE $${params.length})`)
+    }
     if (dept) { params.push(dept); where.push(`live.dept = $${params.length}`) }
     if (only === 'unpaid') where.push(`live.unpaid_amount > 0`)
     const whereSql = where.length ? ' AND ' + where.join(' AND ') : ''
@@ -2596,11 +2640,16 @@ router.get('/customer-debt', async (req, res, next) => {
     //   customer_invoice   ← 客户开票明细表(26)：开票方案数、开票金额、回款金额
     //   detail_note        ← 销售在看板里填的进度反馈（销售直接在这里填，不走 Excel）
     const rows = await query(
-      `WITH dv AS (   -- 最近两份客户级日快照（今天、上一份可比的）
+      `WITH aliases AS (
+         SELECT key AS original, value AS live_name FROM jsonb_each_text($3::jsonb)
+       ), source_names AS (
+         SELECT key AS live_name, value AS original_name FROM jsonb_each_text($4::jsonb)
+       ),
+       dv AS (   -- 最近两份客户级日快照（今天、上一份可比的）
          SELECT snapshot_date::date AS d FROM customer_debt_daily GROUP BY 1 ORDER BY 1 DESC LIMIT 2
        ),
        prev AS (      -- 上一份快照里每个客户的合计应收 ⇒ 用来算「较昨日变化」
-         SELECT customer_name, total_receivable
+         SELECT customer_name, total_receivable, unpaid_amount, uninvoiced_amount
            FROM customer_debt_daily
           WHERE snapshot_date = (SELECT d FROM dv OFFSET 1 LIMIT 1)
        ),
@@ -2619,7 +2668,7 @@ router.get('/customer-debt', async (req, res, next) => {
           GROUP BY 1, 2, 3
        ),
        rc AS (   -- 客户对账明细表(123)：合同数 / 实际出库 / 产品线（已发货未开票口径）
-         SELECT customer,
+         SELECT canonical.live_name AS customer_key,
                 COUNT(DISTINCT contract_no)::int AS contract_count,
                 COALESCE(SUM(ship_amount), 0)::float8 AS ship_amount,
                 COALESCE(SUM(CASE WHEN product_line = '立减金' THEN uninvoiced_amount ELSE 0 END), 0)::float8 AS pl_lijianjin,
@@ -2631,14 +2680,16 @@ router.get('/customer-debt', async (req, res, next) => {
                 COALESCE(SUM(CASE WHEN product_line = '软件' THEN uninvoiced_amount ELSE 0 END), 0)::float8 AS pl_software,
                 COALESCE(SUM(CASE WHEN product_line = '场景获客' THEN uninvoiced_amount ELSE 0 END), 0)::float8 AS pl_scene
            FROM customer_recon
+           JOIN aliases canonical ON canonical.original = customer
           GROUP BY 1
        ),
        iv AS (   -- 客户开票明细表(26)：开票方案数 / 开票金额 / 回款金额
-         SELECT customer,
+         SELECT canonical.live_name AS customer_key,
                 COUNT(DISTINCT plan_no)::int AS invoice_count,
                 COALESCE(SUM(invoice_amount), 0)::float8 AS invoiced_amount,
                 COALESCE(SUM(pay_amount), 0)::float8 AS paid_amount
            FROM customer_invoice
+           JOIN aliases canonical ON canonical.original = customer
           GROUP BY 1
        ),
        fb AS (   -- 看板里销售填的「进度反馈」：按客户取最新一条
@@ -2658,7 +2709,7 @@ router.get('/customer-debt', async (req, res, next) => {
            FROM receivable_detail
           WHERE batch_id IN ($1, $2)
        )
-       SELECT live.customer_name, live.dept, live.salesperson,
+       SELECT live.customer_name, source_names.original_name AS source_customer_name, live.dept, live.salesperson,
               live.uninvoiced_amount, live.uninvoiced_over3m, live.uninvoiced_count,
               live.unpaid_amount, live.unpaid_over3m, live.unpaid_count,
               (COALESCE(live.uninvoiced_amount,0) + COALESCE(live.unpaid_amount,0)) AS total_receivable,
@@ -2681,19 +2732,68 @@ router.get('/customer-debt', async (req, res, next) => {
               -- 「较昨日变化」：今天合计应收 − 上一份日快照的合计应收
               (COALESCE(live.uninvoiced_amount,0) + COALESCE(live.unpaid_amount,0))
                 - COALESCE(prev.total_receivable, 0)::float8 AS diff_total,
+              (SELECT d FROM dv OFFSET 1 LIMIT 1)::text AS comparison_date,
+              CASE WHEN (SELECT d FROM dv OFFSET 1 LIMIT 1) IS NOT NULL
+                THEN COALESCE(live.unpaid_amount,0) - COALESCE(prev.unpaid_amount,0) END AS diff_unpaid,
+              CASE WHEN (SELECT d FROM dv OFFSET 1 LIMIT 1) IS NOT NULL
+                THEN COALESCE(live.uninvoiced_amount,0) - COALESCE(prev.uninvoiced_amount,0) END AS diff_uninvoiced,
               (prev.customer_name IS NULL) AS is_new_customer
          FROM live
-         LEFT JOIN rc ON rc.customer = live.customer_name
-         LEFT JOIN iv ON iv.customer = live.customer_name
+         LEFT JOIN source_names ON source_names.live_name = live.customer_name
+         LEFT JOIN rc ON rc.customer_key = live.customer_name
+         LEFT JOIN iv ON iv.customer_key = live.customer_name
          LEFT JOIN fb ON fb.customer_name = live.customer_name AND fb.rn = 1
          LEFT JOIN rep ON rep.customer_name = live.customer_name AND rep.rn = 1
          LEFT JOIN prev ON prev.customer_name = live.customer_name
         WHERE 1=1 ${whereSql}
         ORDER BY total_receivable DESC`,
-      [billedId || 0, shippedId || 0, ...params]
+      params
     )
 
     const list = rows.rows
+
+    if (req.query.exportProducts === '1') {
+      const { rows: productBalances } = await query(
+        `WITH raw_labels AS (
+           SELECT 'billed_unpaid' AS biz, TRIM(plan_no) AS doc, customer,
+                  CASE WHEN TRIM(channel) = '线上营销活动' THEN '立减金' ELSE COALESCE(TRIM(channel), '') END AS label
+             FROM customer_invoice
+           UNION ALL
+           SELECT 'shipped_uninvoiced', TRIM(contract_no), customer, COALESCE(TRIM(product_line), '')
+             FROM customer_recon
+         ), labels AS (
+           SELECT biz, doc, MIN(label) AS label
+             FROM raw_labels WHERE NULLIF(doc, '') IS NOT NULL
+            GROUP BY 1, 2
+           HAVING COUNT(DISTINCT label) = 1 AND COUNT(DISTINCT customer) = 1
+         ), live_doc AS (
+           SELECT biz_type, TRIM(doc_no) AS doc FROM receivable_detail
+            WHERE batch_id IN ($1, $2) GROUP BY 1, 2
+           HAVING COUNT(DISTINCT customer_name) = 1
+         )
+         SELECT d.customer_name,
+                COALESCE(NULLIF(TRIM(d.department), ''), '（未分类）') AS dept,
+                d.salesperson,
+                CASE WHEN l.label = ANY($3::text[]) THEN l.label END AS label,
+                SUM(d.amount_total)::numeric(24, 2) AS balance
+           FROM receivable_detail d
+           LEFT JOIN live_doc x ON x.biz_type = d.biz_type AND x.doc = TRIM(d.doc_no)
+           LEFT JOIN labels l ON l.biz = x.biz_type AND l.doc = x.doc
+          WHERE d.batch_id IN ($1, $2)
+          GROUP BY 1, 2, 3, 4`,
+        [billedId || 0, shippedId || 0, PRODUCT_LINES.map(({ label }) => label)],
+      )
+      const byCustomerGroup = new Map()
+      for (const balance of productBalances) {
+        const key = JSON.stringify([balance.customer_name, balance.dept, balance.salesperson])
+        if (!byCustomerGroup.has(key)) byCustomerGroup.set(key, [])
+        byCustomerGroup.get(key).push({ label: balance.label, amount: balance.balance })
+      }
+      for (const row of list) {
+        const key = JSON.stringify([row.customer_name, row.dept, row.salesperson])
+        row.exportProductBalances = byCustomerGroup.get(key) || []
+      }
+    }
 
     // ── 近 8 天走势（2026-11-20 使用者：「怎么样能够快速的看出趋势」）──
     // 数据源就是每日快照表 customer_debt_daily（每天一份客户级金额）。

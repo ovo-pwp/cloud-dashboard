@@ -109,11 +109,12 @@
 
 <script setup>
 import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElTable, ElTableColumn } from 'element-plus'
 import { toPng } from 'html-to-image'
 import { storeToRefs } from 'pinia'
 import { useBizStore } from '@/stores/biz'
 import { useAutoRefresh } from '@/composables/useAutoRefresh'
+import { reuseJson } from '@/utils/reuseJson'
 import { getTrend } from '@/api'
 import PageHeader from '@/components/PageHeader.vue'
 import { captureWithFullWidth } from '@/utils/exportSize'
@@ -244,7 +245,7 @@ async function loadData(silent) {
   try {
     // 环比、回款、已开票全部由后端算好（需要逐单对比相邻两批，前端拿不到那些行）
     const data = await getTrend() // 不传 bizType，看全部
-    trend.value = Array.isArray(data) ? data : []
+    trend.value = reuseJson(trend.value, Array.isArray(data) ? data : [])
   } catch (err) {
     console.error('[Trend] 加载失败:', err)
   } finally {

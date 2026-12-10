@@ -22,7 +22,6 @@ import {
   ElCollapse,
   ElCollapseItem,
   ElContainer,
-  ElDatePicker,
   ElDescriptions,
   ElDescriptionsItem,
   ElDropdown,
@@ -39,20 +38,16 @@ import {
   ElMenu,
   ElMenuItem,
   ElOption,
-  ElPagination,
   ElRadioButton,
   ElRadioGroup,
   ElRow,
   ElSelect,
   ElSubMenu,
-  ElTable,
-  ElTableColumn,
   ElTag,
   ElTooltip,
 } from 'element-plus'
 // 样式仍用全量 CSS（体积小；逐组件引样式容易漏，收益也不大）
 import 'element-plus/dist/index.css'
-import * as ElementPlusIconsVue from '@element-plus/icons-vue'
 import App from './App.vue'
 import router from './router'
 import { setUnauthorizedHandler, clearAuthToken } from './api'
@@ -70,7 +65,6 @@ const EP_COMPONENTS = [
   ElCollapse,
   ElCollapseItem,
   ElContainer,
-  ElDatePicker,
   ElDescriptions,
   ElDescriptionsItem,
   ElDropdown,
@@ -86,14 +80,11 @@ const EP_COMPONENTS = [
   ElMenu,
   ElMenuItem,
   ElOption,
-  ElPagination,
   ElRadioButton,
   ElRadioGroup,
   ElRow,
   ElSelect,
   ElSubMenu,
-  ElTable,
-  ElTableColumn,
   ElTag,
   ElTooltip,
 ]
@@ -103,12 +94,6 @@ for (const c of EP_COMPONENTS) {
 
 // v-loading 指令：ElLoading 的 install 会 app.directive('loading', ...)
 app.use(ElLoading)
-
-// 图标仍全局注册 —— SystemHub.vue 用**字符串名**引用图标（icon: 'DataAnalysis'），
-// 没有全局注册就渲染不出来。别删。
-for (const [key, component] of Object.entries(ElementPlusIconsVue)) {
-  app.component(key, component)
-}
 
 // 任何接口返回 401（登录过期）时，清令牌并跳登录页
 setUnauthorizedHandler(() => {
@@ -145,4 +130,3 @@ if (import.meta.hot) {
     if (everDisconnected) location.reload()
   })
 }
-

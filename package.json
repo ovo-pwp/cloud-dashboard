@@ -36,6 +36,7 @@
     "dotenv": "^18.0.1",
     "echarts": "^6.1.0",
     "element-plus": "^2.14.5",
+    "exceljs": "4.4.0",
     "express": "^5.2.1",
     "html-to-image": "^1.11.13",
     "pg": "^8.23.0",
