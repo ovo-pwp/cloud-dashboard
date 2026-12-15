@@ -5,12 +5,13 @@
 import { Router } from 'express'
 import { pool, query, normalizeDate } from '../db/pool.js'
 import { PRODUCT_LINES } from '../services/productLines.js'
-import { ensureCustomerDailyTable } from '../services/customerDaily.js'
 import { toDateOnly } from '../utils/date.js'
-import { normalizeCustomerName, sourceCustomerNamesByLiveName } from '../utils/customerName.js'
+import { customerAliases, collectionDocuments, customerTrace, latestDebtBatches } from '../services/customerTrace.js'
+import { isPromiseDate, readNoteHistory, saveCollectionNote, withCollectionSnapshot } from '../services/collectionNotes.js'
 import {
   startSync,
   getSyncState,
+  getLatestSyncState,
   collectSources,
   listSyncRuns,
 } from '../services/syncRunner.js'
@@ -706,6 +707,11 @@ function buildDetailFilter(req, batchId) {
   if (req.query.agingBucket === 'over3m') {
     conditions.push('d.amount_over3m <> 0')
   }
+  if (req.query.quality === 'date') {
+    conditions.push("d.data_warning LIKE '日期无效%'")
+  } else if (req.query.quality === 'aging') {
+    conditions.push("d.data_warning IS NOT NULL AND d.data_warning NOT LIKE '日期无效%'")
+  }
   if (agingCategory) {
     if (agingCategory === '未分类') {
       conditions.push(`d.aging_category IS NULL`)
@@ -962,50 +968,51 @@ function makeTextUpdater({ column, field, label, maxLen }) {
   }
 }
 
-router.put(
-  '/detail/note',
-  requireRole(...CAN_EDIT_DETAIL),
-  async (req, res, next) => {
-    try {
-      // 备注现在按「单据号」一份、存独立表 detail_note（主键 biz_type + doc_no），
-      // 与源表导入彻底解耦（2026-10-19 使用者决定：备注只在系统里加、只在系统里存）。
-      // 请求体：{ bizType, docNo, note }（docNo = 明细行的 docNo，前端 row 里就有）
-      const bizType = req.body?.bizType
-      const docNo = String(req.body?.docNo ?? '').trim()
-      const text = typeof req.body?.note === 'string' ? req.body.note : ''
+function noteKey(input) {
+  const bizType = input?.bizType
+  const docNo = String(input?.docNo ?? '').trim()
+  if (typeof bizType !== 'string' || !Object.hasOwn(NOTE_BIZ_TYPES, bizType)) return null
+  if (!docNo || docNo.length > 30) return null
+  return { bizType, docNo }
+}
 
-      if (!NOTE_BIZ_TYPES[bizType]) {
-        return res.status(400).json({ error: '缺少有效的业务类型' })
-      }
-      if (!docNo) {
-        return res.status(400).json({ error: '缺少有效的单据编号' })
-      }
-      if (text.length > 2000) {
-        return res.status(400).json({ error: '进度反馈内容过长（最多 2000 字）' })
-      }
+router.get('/detail/note/history', async (req, res) => {
+  const key = noteKey(req.query)
+  if (!key) return res.status(400).json({ error: '缺少有效的业务类型或单据编号' })
+  res.json(await readNoteHistory(key.bizType, key.docNo))
+})
 
-      const value = text.trim() ? text : null
-      const who = req.user || null
-
-      if (value === null) {
-        // 清空：删掉这条备注（不存在也算成功，幂等）
-        await query('DELETE FROM detail_note WHERE biz_type = $1 AND doc_no = $2', [bizType, docNo])
-      } else {
-        await query(
-          `INSERT INTO detail_note (biz_type, doc_no, note, updated_by, updated_at)
-           VALUES ($1, $2, $3, $4, now())
-           ON CONFLICT (biz_type, doc_no)
-           DO UPDATE SET note = EXCLUDED.note, updated_by = EXCLUDED.updated_by, updated_at = now()`,
-          [bizType, docNo, value, who]
-        )
-      }
-
-      res.json({ ok: true, bizType, docNo, note: value })
-    } catch (err) {
-      next(err)
-    }
+router.put('/detail/note', requireRole(...CAN_EDIT_DETAIL), async (req, res) => {
+  const key = noteKey(req.body)
+  if (!key) return res.status(400).json({ error: '缺少有效的业务类型或单据编号' })
+  const { note, promisedDate, expectedUpdatedAt, expectedPromisedDate } = req.body
+  if (note === undefined && promisedDate === undefined) {
+    return res.status(400).json({ error: '请填写反馈或承诺回款日期' })
   }
-)
+  if (note != null && (typeof note !== 'string' || note.length > 2000)) {
+    return res.status(400).json({ error: '进度反馈须为 2000 字以内的文本' })
+  }
+  if (promisedDate !== undefined && (key.bizType !== 'billed_unpaid' || !isPromiseDate(promisedDate))) {
+    return res.status(400).json({ error: '请为未回款单据填写有效的承诺回款日期' })
+  }
+  const saved = await saveCollectionNote({ ...key, note, promisedDate, expectedUpdatedAt, expectedPromisedDate }, req.user || null)
+  if (saved.conflict) return res.status(409).json({ error: '其他人已更新该单据，请刷新后再保存' })
+  res.json(saved)
+})
+
+router.get('/collections', async (req, res) => {
+  res.json(await collectionDocuments())
+})
+
+router.get('/customer-debt/trace', async (req, res) => {
+  const { customer, salesperson, dept } = req.query
+  if (typeof customer !== 'string' || !customer.trim() || customer.length > 150 ||
+      (salesperson !== undefined && typeof salesperson !== 'string') ||
+      (dept !== undefined && typeof dept !== 'string')) {
+    return res.status(400).json({ error: '请指定有效的挂账客户和销售分组' })
+  }
+  res.json(await customerTrace({ customer, salesperson, dept }))
+})
 
 // ------------------------------------------------------------
 // 汇总卡逐行备注（2026-10-26 使用者「是下面的回款记录…补单还是什么原因」）
@@ -1077,24 +1084,25 @@ router.put('/ledger-note', requireRole(...CAN_EDIT_DETAIL), async (req, res, nex
 // ------------------------------------------------------------
 router.get('/freshness', async (req, res, next) => {
   try {
+    // 单表任务的结果在小组件中分表展示，不能用它覆盖其他看板的刷新时间。
     const lastOk = (
       await query(
         `SELECT finished_at, trigger FROM sync_run
-          WHERE ok = true AND finished_at IS NOT NULL
+          WHERE ok = true AND finished_at IS NOT NULL AND trigger <> 'manual_source'
           ORDER BY finished_at DESC LIMIT 1`
       )
     ).rows[0]
     const lastRun = (
       await query(
         `SELECT ok, step, message, finished_at, trigger FROM sync_run
-          WHERE finished_at IS NOT NULL
+          WHERE finished_at IS NOT NULL AND trigger <> 'manual_source'
           ORDER BY finished_at DESC LIMIT 1`
       )
     ).rows[0]
     // 连续失败次数（从最新往回数，遇到成功就停）
     const recent = (
       await query(
-        `SELECT ok FROM sync_run WHERE finished_at IS NOT NULL
+        `SELECT ok FROM sync_run WHERE finished_at IS NOT NULL AND trigger <> 'manual_source'
           ORDER BY finished_at DESC LIMIT 20`
       )
     ).rows
@@ -1124,7 +1132,7 @@ router.get('/freshness', async (req, res, next) => {
       // 兼容 PageHeader 的旧字段（它读 lastSyncAt / ok / running）
       lastSyncAt: lastRun?.finished_at || null,
       ok: lastRun?.ok ?? null,
-      running: !!getSyncState({ withLog: false }).running,
+      running: (await query(`SELECT EXISTS (SELECT 1 FROM sync_run WHERE active AND trigger <> 'manual_source') AS running`)).rows[0].running,
     })
   } catch (err) {
     next(err)
@@ -2155,9 +2163,12 @@ router.get('/system-config', requireRole(ROLE_ADMIN), async (req, res, next) => 
 // ------------------------------------------------------------
 router.post('/sync', requireRole(ROLE_ADMIN), async (req, res, next) => {
   try {
-    const { started, reason, missing } = await startSync({ trigger: 'manual' })
+    const { started, reason, missing } = await startSync({ trigger: 'manual', source: req.body?.source ?? 'all' })
     if (!started) {
       const payload = getSyncState({ withLog: false })
+      if (reason === 'invalid-source') {
+        return res.status(400).json({ ...payload, error: '请选择有效的数据源' })
+      }
       if (reason === 'busy') {
         return res.status(409).json({ ...payload, error: '已有同步任务正在执行，请稍候' })
       }
@@ -2171,22 +2182,7 @@ router.post('/sync', requireRole(ROLE_ADMIN), async (req, res, next) => {
 
 router.get('/sync/status', requireRole(ROLE_ADMIN), async (req, res, next) => {
   try {
-    const st = getSyncState()
-    // 数据源快照**每次都以库为准**。
-    //
-    // 2026-09-29 修：原来是 `if (!st.running && st.ok && !st.sources)` 才去查库 ——
-    // 也就是「只有从没查过」才刷新。一旦内存里存过一份，之后永远返回那份陈旧值。
-    // 实测踩到：shipped_uninvoiced 库里是 11,379,059.66，同步面板却显示 11,422,249.15
-    // （差 43,189.49），管理员会以为数据出问题。
-    // 这里只查几张表的最新批次，开销很小，而这个接口是管理员低频调用的，
-    // 用「实时准确」换掉「省几次查询」是划算的。
-    if (!st.running) {
-      try {
-        st.sources = await collectSources()
-      } catch {
-        /* 查库失败就退回内存里的旧快照，总比没有强 */
-      }
-    }
+    const st = await getLatestSyncState()
     res.json(st)
   } catch (err) {
     next(err)
@@ -2551,8 +2547,7 @@ router.get('/trace', async (req, res, next) => {
 // 我好知道是什么情况」⇒ 三件事必须合在一张表里：
 //   ① **实时应收**：以看板数据源（多维表格，每小时同步）为准，
 //      按客户汇总「已发货未开票 / 已开票未回款 / 合计应收 / 3个月以上」
-//   ② **产品线拆分**：来自云文档里手工维护的 xlsx《客户欠款-按产品线拆分》
-//      （6 小时一次）—— 只是补充维度，不是主数据源
+//   ② 产品线按 WPS 对账明细中的完整名称分别汇总；导出还按单号匹配开票表。
 //   ③ **销售反馈**：两处都要有 ——
 //      · 看板里销售自己填的「进度反馈」（detail_note，按单据号）
 //      · 源表 Excel 里销售填的「沟通回款进度」+「备注」
@@ -2560,70 +2555,38 @@ router.get('/trace', async (req, res, next) => {
 //
 // 查询参数：q（客户名模糊）、dept（部门）、only（只看有未回款的）
 // ------------------------------------------------------------
-router.get('/customer-debt', async (req, res, next) => {
-  try {
+// SQL 列名仅来自内置清单，产品线名称作为查询参数传入，防止新增列时遗漏聚合或导出。
+const productLabels = PRODUCT_LINES.map(({ label }) => label)
+const reconProductSums = PRODUCT_LINES.map(({ key }, index) =>
+  `SUM(uninvoiced_amount) FILTER (WHERE TRIM(product_line) = ($5::text[])[${index + 1}]) AS ${key}`
+).join(',\n                ')
+const reconProductColumns = PRODUCT_LINES.map(({ key }) =>
+  `COALESCE(rc.${key}, 0)::float8 AS ${key}`
+).join(',\n              ')
+
+router.get('/customer-debt', async (req, res) => {
+  const result = await withCollectionSnapshot(async (client) => {
+    const query = client.query.bind(client)
     const { q = '', dept = '', only = '' } = req.query
 
-    // 每日快照表可能还没建（首次部署/迁移后）⇒ 先确保存在，否则下面的 CTE 会直接报错
-    try {
-      await ensureCustomerDailyTable(pool)
-    } catch (e) {
-      console.error('[customer-debt] 快照表初始化失败:', e.message)
-    }
+    // 首次同步前按空的历史表处理，查询时不会执行 DDL。
+    const { rows: [schema] } = await query("SELECT to_regclass('customer_debt_daily') IS NOT NULL AS ready")
+    const daily = schema.ready ? 'SELECT * FROM customer_debt_daily' :
+      'SELECT NULL::date snapshot_date, NULL::text customer_name, NULL::numeric total_receivable, ' +
+      'NULL::numeric unpaid_amount, NULL::numeric uninvoiced_amount WHERE FALSE'
 
     // 两条线各自最新批次（实时口径）
-    const latest = await query(
-      `SELECT biz_type, id FROM import_batch b
-        WHERE biz_type IN ('billed_unpaid','shipped_uninvoiced')
-          AND id = (SELECT id FROM import_batch WHERE biz_type = b.biz_type
-                     ORDER BY snapshot_date DESC, id DESC LIMIT 1)`
-    )
-    const bid = {}
-    latest.rows.forEach((r) => { bid[r.biz_type] = r.id })
-    const billedId = bid.billed_unpaid
-    const shippedId = bid.shipped_uninvoiced
+    const { ids, snapshotDates } = await latestDebtBatches(client)
+    const [billedId, shippedId] = ids
     if (!billedId && !shippedId) {
-      return res.json({ snapshotDate: null, summary: null, productLines: [], rows: [], productLineMeta: PRODUCT_LINES, depts: [] })
+      return { snapshotDate: null, summary: null, productLines: [], rows: [], productLineMeta: PRODUCT_LINES, depts: [] }
     }
 
     // 用与单据入库相同的规则校对 WPS 客户名。原名能精确匹配时优先；
     // 规范名对应多个快照客户时，不把别名金额自动分给任何一方。
-    const ids = [billedId || 0, shippedId || 0]
-    const { rows: customerNames } = await query(
-      `SELECT DISTINCT customer_name AS name, true AS live
-         FROM receivable_detail WHERE batch_id IN ($1, $2) AND customer_name IS NOT NULL
-       UNION
-       SELECT customer, false FROM customer_recon WHERE customer IS NOT NULL
-       UNION
-       SELECT customer, false FROM customer_invoice WHERE customer IS NOT NULL`,
-      ids,
-    )
-    const exactNames = new Set()
-    const normalizedNames = new Map()
-    for (const { name, live } of customerNames) {
-      if (!live) continue
-      exactNames.add(name)
-      const key = normalizeCustomerName(name).name
-      normalizedNames.set(key, normalizedNames.has(key) ? null : name)
-    }
-    const aliases = Object.fromEntries(customerNames.flatMap(({ name, live }) => {
-      if (live) return []
-      const target = exactNames.has(name) ? name : normalizedNames.get(normalizeCustomerName(name).name)
-      return target ? [[name, target]] : []
-    }))
-    const { rows: sourceNameEvidence } = await query(
-      `SELECT DISTINCT d.biz_type, d.doc_no, d.customer_name AS live_name, r.customer AS source_name
-         FROM receivable_detail d JOIN customer_recon r ON r.contract_no = d.doc_no
-        WHERE d.batch_id = $2 AND d.biz_type = 'shipped_uninvoiced'
-       UNION
-       SELECT DISTINCT d.biz_type, d.doc_no, d.customer_name, i.customer
-         FROM receivable_detail d JOIN customer_invoice i ON i.plan_no = d.doc_no
-        WHERE d.batch_id = $1 AND d.biz_type = 'billed_unpaid'`,
-      ids,
-    )
-    const sourceNames = sourceCustomerNamesByLiveName(sourceNameEvidence)
+    const { aliases, sourceNames } = await customerAliases(client, ids)
     const where = []
-    const params = [...ids, JSON.stringify(aliases), JSON.stringify(sourceNames)]
+    const params = [...ids, JSON.stringify(aliases), JSON.stringify(sourceNames), productLabels]
     if (q) {
       params.push(`%${q}%`)
       where.push(`(live.customer_name ILIKE $${params.length} OR source_names.original_name ILIKE $${params.length})`)
@@ -2640,17 +2603,17 @@ router.get('/customer-debt', async (req, res, next) => {
     //   customer_invoice   ← 客户开票明细表(26)：开票方案数、开票金额、回款金额
     //   detail_note        ← 销售在看板里填的进度反馈（销售直接在这里填，不走 Excel）
     const rows = await query(
-      `WITH aliases AS (
+      `WITH daily AS (${daily}), aliases AS (
          SELECT key AS original, value AS live_name FROM jsonb_each_text($3::jsonb)
        ), source_names AS (
          SELECT key AS live_name, value AS original_name FROM jsonb_each_text($4::jsonb)
        ),
        dv AS (   -- 最近两份客户级日快照（今天、上一份可比的）
-         SELECT snapshot_date::date AS d FROM customer_debt_daily GROUP BY 1 ORDER BY 1 DESC LIMIT 2
+         SELECT snapshot_date::date AS d FROM daily GROUP BY 1 ORDER BY 1 DESC LIMIT 2
        ),
        prev AS (      -- 上一份快照里每个客户的合计应收 ⇒ 用来算「较昨日变化」
          SELECT customer_name, total_receivable, unpaid_amount, uninvoiced_amount
-           FROM customer_debt_daily
+           FROM daily
           WHERE snapshot_date = (SELECT d FROM dv OFFSET 1 LIMIT 1)
        ),
        live AS (
@@ -2671,14 +2634,7 @@ router.get('/customer-debt', async (req, res, next) => {
          SELECT canonical.live_name AS customer_key,
                 COUNT(DISTINCT contract_no)::int AS contract_count,
                 COALESCE(SUM(ship_amount), 0)::float8 AS ship_amount,
-                COALESCE(SUM(CASE WHEN product_line = '立减金' THEN uninvoiced_amount ELSE 0 END), 0)::float8 AS pl_lijianjin,
-                COALESCE(SUM(CASE WHEN product_line = '营销礼品' THEN uninvoiced_amount ELSE 0 END), 0)::float8 AS pl_marketing_gift,
-                COALESCE(SUM(CASE WHEN product_line = '活动策划' THEN uninvoiced_amount ELSE 0 END), 0)::float8 AS pl_activity,
-                COALESCE(SUM(CASE WHEN product_line = '现代服务' THEN uninvoiced_amount ELSE 0 END), 0)::float8 AS pl_modern_service,
-                COALESCE(SUM(CASE WHEN product_line = '渠道营销产品' THEN uninvoiced_amount ELSE 0 END), 0)::float8 AS pl_channel,
-                COALESCE(SUM(CASE WHEN product_line = '自营场外引流订单' THEN uninvoiced_amount ELSE 0 END), 0)::float8 AS pl_outbound,
-                COALESCE(SUM(CASE WHEN product_line = '软件' THEN uninvoiced_amount ELSE 0 END), 0)::float8 AS pl_software,
-                COALESCE(SUM(CASE WHEN product_line = '场景获客' THEN uninvoiced_amount ELSE 0 END), 0)::float8 AS pl_scene
+                ${reconProductSums}
            FROM customer_recon
            JOIN aliases canonical ON canonical.original = customer
           GROUP BY 1
@@ -2692,22 +2648,17 @@ router.get('/customer-debt', async (req, res, next) => {
            JOIN aliases canonical ON canonical.original = customer
           GROUP BY 1
        ),
-       fb AS (   -- 看板里销售填的「进度反馈」：按客户取最新一条
-         SELECT d2.customer_name, n.biz_type, n.doc_no, n.note, n.updated_at,
-                ROW_NUMBER() OVER (PARTITION BY d2.customer_name ORDER BY n.updated_at DESC) AS rn
-           FROM detail_note n
-           JOIN receivable_detail d2
-             ON d2.doc_no = n.doc_no AND d2.biz_type = n.biz_type
-          WHERE n.note IS NOT NULL AND TRIM(n.note) <> ''
-            AND d2.batch_id IN ($1, $2)
-       ),
-       rep AS (   -- 每个客户的「代表单据号」：本页按客户编辑反馈，要落到某个具体单据上
-                 -- 优先未回款线（跟进多半在这条线），否则取已发货未开票线的
-         SELECT customer_name, biz_type, doc_no,
-                ROW_NUMBER() OVER (PARTITION BY customer_name
-                                   ORDER BY (biz_type = 'billed_unpaid') DESC, doc_no) AS rn
-           FROM receivable_detail
-          WHERE batch_id IN ($1, $2)
+       fb AS (   -- 与明细同一分组，优先展示未回款单据中最新的反馈；编辑落到该组内同一单据。
+         SELECT d.customer_name, d.salesperson, COALESCE(NULLIF(TRIM(d.department), ''), '（未分类）') AS dept,
+                d.biz_type, d.doc_no, n.note, n.updated_at,
+                ROW_NUMBER() OVER (
+                  PARTITION BY d.customer_name, d.salesperson, COALESCE(NULLIF(TRIM(d.department), ''), '（未分类）')
+                  ORDER BY (d.biz_type = 'billed_unpaid' AND d.amount_total > 0) DESC,
+                           n.updated_at DESC NULLS LAST, d.doc_no, d.id
+                ) AS rn
+           FROM receivable_detail d
+           LEFT JOIN detail_note n ON n.doc_no = d.doc_no AND n.biz_type = d.biz_type AND TRIM(n.note) <> ''
+          WHERE d.batch_id IN ($1, $2)
        )
        SELECT live.customer_name, source_names.original_name AS source_customer_name, live.dept, live.salesperson,
               live.uninvoiced_amount, live.uninvoiced_over3m, live.uninvoiced_count,
@@ -2718,17 +2669,9 @@ router.get('/customer-debt', async (req, res, next) => {
               COALESCE(iv.invoice_count, 0)::int       AS invoice_count,
               COALESCE(iv.invoiced_amount, 0)::float8   AS invoiced_amount,
               COALESCE(iv.paid_amount, 0)::float8       AS paid_amount,
-              COALESCE(rc.pl_lijianjin, 0)::float8      AS pl_lijianjin,
-              COALESCE(rc.pl_marketing_gift, 0)::float8 AS pl_marketing_gift,
-              COALESCE(rc.pl_activity, 0)::float8       AS pl_activity,
-              COALESCE(rc.pl_modern_service, 0)::float8 AS pl_modern_service,
-              COALESCE(rc.pl_channel, 0)::float8        AS pl_channel,
-              COALESCE(rc.pl_outbound, 0)::float8       AS pl_outbound,
-              COALESCE(rc.pl_software, 0)::float8       AS pl_software,
-              COALESCE(rc.pl_scene, 0)::float8          AS pl_scene,
+              ${reconProductColumns},
               fb.note AS board_note, fb.updated_at AS board_note_at,
-              COALESCE(fb.doc_no, rep.doc_no)     AS note_doc_no,
-              COALESCE(fb.biz_type, rep.biz_type) AS note_biz_type,
+              fb.doc_no AS note_doc_no, fb.biz_type AS note_biz_type,
               -- 「较昨日变化」：今天合计应收 − 上一份日快照的合计应收
               (COALESCE(live.uninvoiced_amount,0) + COALESCE(live.unpaid_amount,0))
                 - COALESCE(prev.total_receivable, 0)::float8 AS diff_total,
@@ -2742,8 +2685,8 @@ router.get('/customer-debt', async (req, res, next) => {
          LEFT JOIN source_names ON source_names.live_name = live.customer_name
          LEFT JOIN rc ON rc.customer_key = live.customer_name
          LEFT JOIN iv ON iv.customer_key = live.customer_name
-         LEFT JOIN fb ON fb.customer_name = live.customer_name AND fb.rn = 1
-         LEFT JOIN rep ON rep.customer_name = live.customer_name AND rep.rn = 1
+         LEFT JOIN fb ON fb.customer_name = live.customer_name AND fb.salesperson = live.salesperson
+                     AND fb.dept = live.dept AND fb.rn = 1
          LEFT JOIN prev ON prev.customer_name = live.customer_name
         WHERE 1=1 ${whereSql}
         ORDER BY total_receivable DESC`,
@@ -2781,7 +2724,7 @@ router.get('/customer-debt', async (req, res, next) => {
            LEFT JOIN labels l ON l.biz = x.biz_type AND l.doc = x.doc
           WHERE d.batch_id IN ($1, $2)
           GROUP BY 1, 2, 3, 4`,
-        [billedId || 0, shippedId || 0, PRODUCT_LINES.map(({ label }) => label)],
+        [billedId || 0, shippedId || 0, productLabels],
       )
       const byCustomerGroup = new Map()
       for (const balance of productBalances) {
@@ -2798,12 +2741,12 @@ router.get('/customer-debt', async (req, res, next) => {
     // ── 近 8 天走势（2026-11-20 使用者：「怎么样能够快速的看出趋势」）──
     // 数据源就是每日快照表 customer_debt_daily（每天一份客户级金额）。
     // 一次查出近 8 天所有客户 × 所有天的点，在内存里按客户聚合，避免 N+1 查询。
-    const trendRows = await query(
+    const trendRows = schema.ready ? await query(
       `SELECT customer_name, to_char(snapshot_date,'MM-DD') AS d, total_receivable::float8 AS v
          FROM customer_debt_daily
         WHERE snapshot_date >= (SELECT MAX(snapshot_date) FROM customer_debt_daily) - INTERVAL '7 days'
         ORDER BY customer_name, snapshot_date`
-    )
+    ) : { rows: [] }
     const axis = [...new Set(trendRows.rows.map((r) => r.d))].sort()
     const sparkMap = new Map()
     for (const r of trendRows.rows) {
@@ -2844,7 +2787,7 @@ router.get('/customer-debt', async (req, res, next) => {
       // 「今天 vs 上一份日快照」的变化统计
       changedCount: list.filter((r) => Math.abs(Number(r.diff_total || 0)) > 0.005).length,
       newCount: list.filter((r) => r.is_new_customer).length,
-      goneCount: (
+      goneCount: !schema.ready ? 0 : (
         await query(
           `SELECT COUNT(*)::int AS n FROM customer_debt_daily p
             WHERE p.snapshot_date = (SELECT snapshot_date::date FROM customer_debt_daily
@@ -2865,11 +2808,9 @@ router.get('/customer-debt', async (req, res, next) => {
       customerCount: list.filter((r) => Number(r[p.key] || 0) !== 0).length,
     })).sort((a, b) => b.amount - a.amount)
 
-    res.json({
-      snapshotDate: (await query(
-        `SELECT MAX(snapshot_date)::text AS d FROM import_batch WHERE id IN ($1,$2)`,
-        [billedId || 0, shippedId || 0]
-      )).rows[0]?.d || null,
+    return {
+      snapshotDate: Object.values(snapshotDates).filter(Boolean).sort().at(-1) || null,
+      snapshotDates,
       summary,
       productLines,
       productLineMeta: PRODUCT_LINES,
@@ -2880,10 +2821,9 @@ router.get('/customer-debt', async (req, res, next) => {
            FROM receivable_detail WHERE batch_id IN ($1,$2) ORDER BY 1`,
         [billedId || 0, shippedId || 0]
       )).rows.map((r) => r.dept),
-    })
-  } catch (err) {
-    next(err)
-  }
+    }
+  })
+  res.json(result)
 })
 
 export default router

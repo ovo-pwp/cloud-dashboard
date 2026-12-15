@@ -3,7 +3,6 @@
     <template #header>
       <div class="card-head">
         <h2>数据同步</h2>
-
       </div>
     </template>
 
@@ -22,7 +21,7 @@
         </div>
         <div class="sync-actions">
           <el-button v-glass-motion class="glass-motion" :loading="checkingStatus" :disabled="starting" @click="poll">刷新状态</el-button>
-          <el-button v-glass-motion class="glass-motion" type="primary" :loading="starting || syncing" :disabled="starting || syncing" @click="onSync">
+          <el-button v-glass-motion class="glass-motion" type="primary" :loading="starting || syncing" :disabled="starting || syncing" @click="onSync()">
             {{ starting ? '正在提交…' : syncing ? '正在同步…' : '立即同步' }}
           </el-button>
         </div>
@@ -39,7 +38,53 @@
         <div v-if="lastResult.elapsedMs != null"><dt>耗时</dt><dd>{{ fmtDuration(lastResult.elapsedMs) }}</dd></div>
         <div v-if="lastResult.message"><dt>结果</dt><dd>{{ lastResult.message }}</dd></div>
       </dl>
-      <ul v-if="!syncing && lastResult?.sources.length" class="source-receipts" aria-label="各数据源同步状态">
+      <div v-if="syncSources.length && !syncing" class="source-table-wrap" tabindex="0" aria-label="数据源状态与单表同步">
+        <table class="source-table">
+          <thead>
+            <tr>
+              <th scope="col">WPS 源表</th>
+              <th scope="col">上轮结果</th>
+              <th scope="col">最近入库</th>
+              <th scope="col">条数</th>
+              <th scope="col">金额（元）</th>
+              <th scope="col">本轮单据变化</th>
+              <th scope="col">操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="source in syncSources" :key="source.key">
+              <th scope="row">{{ source.label }}</th>
+              <td>
+                <el-tag size="small" effect="plain" :type="source.type">{{ source.status }}</el-tag>
+                <span v-if="source.reason" class="source-info">{{ source.reason }}</span>
+                <span v-if="source.skippedRows || source.warnings" class="source-info">
+                  跳过 {{ source.skippedRows }} 行 · {{ source.warnings }} 条提醒
+                </span>
+              </td>
+              <td>
+                <time v-if="source.importedAt" :datetime="source.importedAt">{{ fmtTime(source.importedAt) }}</time>
+                <span v-else>—</span>
+                <span v-if="source.snapshotDate" class="source-info">快照 {{ source.snapshotDate }}</span>
+              </td>
+              <td>{{ source.rows == null ? '—' : source.rows.toLocaleString('zh-CN') }}</td>
+              <td>
+                {{ source.totalAmount == null ? '—' : amount.format(source.totalAmount) }}
+                <span v-if="source.sourceAmount != null" class="source-info">
+                  {{ source.sourceAmount === source.totalAmount ? '已核对' : '源表解析 ' + amount.format(source.sourceAmount) }}
+                </span>
+              </td>
+              <td>
+                <span v-if="source.changes">新增 {{ source.changes.added }} · 减少 {{ source.changes.removed }} · 修改 {{ source.changes.modified }}</span>
+                <span v-else>—</span>
+              </td>
+              <td><el-button size="small" type="primary" link :disabled="starting || syncing || statusUnavailable"
+                :title="pairedSyncLabel(source)" :aria-label="pairedSyncLabel(source) || '单独同步' + source.label"
+                @click="onSync(source.key)">{{ pairedSyncLabel(source) ? '一起同步' : '单独同步' }}</el-button></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <ul v-else-if="!syncing && lastResult?.sources.length" class="source-receipts" aria-label="各数据源同步状态">
         <li v-for="source in lastResult.sources" :key="source.key">
           <span>{{ source.label }}</span>
           <el-tag size="small" effect="plain" :type="source.type">
@@ -52,6 +97,7 @@
       <p v-if="statusUnavailable" class="sync-caption sync-unavailable" role="status">暂时无法读取同步状态，将自动重试。</p>
       <p v-else-if="manualSourceCount && !syncing && !starting" class="sync-caption">立即同步会一次读取 {{ manualSourceCount }} 张 WPS 源表。</p>
       <p v-else-if="!lastResult && !syncing && !starting" class="sync-caption">同步会读取 WPS 源表并覆盖当日快照。</p>
+      <p v-if="syncSources.length && !syncing" class="sync-caption">开票明细统计开票金额，对账明细统计未开票余额。变化按单号与同步前对比。</p>
     </div>
 
     <el-collapse v-model="logOpen" class="log-collapse">
@@ -107,6 +153,7 @@ import { vGlassMotion } from '@/utils/glassMotion'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ElMessage, ElTable, ElTableColumn } from 'element-plus'
 import { getSyncRuns, getSyncStatus, startSync } from '@/api'
+import { notifySyncComplete } from '@/composables/useAutoRefresh'
 
 const emit = defineEmits(['synced'])
 
@@ -115,6 +162,12 @@ const starting = ref(false)
 const checkingStatus = ref(false)
 const statusUnavailable = ref(false)
 const manualSourceCount = ref(null)
+const syncSources = ref([])
+function pairedSyncLabel(source) {
+  if (source.key === 'billed_unpaid') return '一起同步已开票未回款和客户开票明细'
+  if (source.key === 'customer_invoice') return '一起同步客户开票明细和已开票未回款'
+}
+const amount = new Intl.NumberFormat('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 const syncLog = ref([])
 const lastResult = ref(null)
 const logOpen = ref([])
@@ -205,18 +258,21 @@ function scheduleStatusCheck(delay) {
 }
 
 function sourceReceipts(st) {
-  if (Array.isArray(st.sourceResults)) {
-    const labels = {
-      updated: { status: '本轮已入库', type: 'success' },
-      skipped: { status: '已跳过', type: 'warning' },
-      failed: { status: '更新失败', type: 'danger' },
-    }
-    return st.sourceResults.map((source) => ({ ...source, ...labels[source.status] }))
+  const labels = {
+    updated: { status: '本轮已入库', type: 'success' },
+    skipped: { status: '已跳过', type: 'warning' },
+    failed: { status: '更新失败', type: 'danger' },
+    unchanged: { status: '与上次相同', type: 'info' },
   }
-  if (!Array.isArray(st.sources)) return []
+  const sources = st.syncSources || st.sourceResults || st.sources || []
   const start = Date.parse(st.startedAt)
   const end = Date.parse(st.finishedAt)
-  return st.sources.map((source) => {
+  return sources.map((source) => {
+    if (Array.isArray(st.sourceResults)) {
+      const receipt = st.sourceResults.find((row) => row.key === source.key)
+      if (!receipt) return { ...source, type: 'info', status: '本轮未选' }
+      return { ...receipt, ...source, ...labels[receipt.status] }
+    }
     const imported = Date.parse(source.importedAt)
     const known = [imported, start, end].every(Number.isFinite)
     const updated = known && imported >= start && imported <= end
@@ -241,6 +297,8 @@ function applyStatus(st) {
     return
   }
 
+  const receipts = sourceReceipts(st)
+  syncSources.value = Array.isArray(st.syncSources) ? receipts : []
   if (st.startedAt || st.finishedAt) {
     const previous = lastResult.value
     lastResult.value = {
@@ -251,11 +309,16 @@ function applyStatus(st) {
       interrupted: st.interrupted,
       triggerLabel: st.triggerLabel,
       elapsedMs: st.elapsedMs,
-      sources: sourceReceipts(st),
+      sources: receipts,
     }
-    if (wasRunning || (previous && previous.runId !== st.runId)) loadRuns()
+    if (wasRunning || (previous && previous.runId !== st.runId)) {
+      loadRuns()
+      if (st.ok || st.sourceResults?.some((source) => source.status === 'updated')) {
+        emit('synced')
+        notifySyncComplete(st.runId)
+      }
+    }
     if (wasRunning) {
-      if (st.ok || st.sourceResults?.some((source) => source.status === 'updated')) emit('synced')
       if (st.ok) {
         ElMessage.success('同步任务已完成')
       }
@@ -284,12 +347,12 @@ async function poll() {
   }
 }
 
-async function onSync() {
+async function onSync(source = 'all') {
   if (starting.value || syncing.value) return
   starting.value = true
   statusVersion++
   try {
-    const st = await startSync()
+    const st = await startSync(source)
     if (unmounted) return
     startedAt.value = st.startedAt ? new Date(st.startedAt).getTime() : Date.now()
     syncing.value = true
@@ -362,6 +425,22 @@ onUnmounted(() => {
 .source-receipts { display: flex; flex-wrap: wrap; gap: 6px 12px; margin: 10px 0 0; padding: 0; list-style: none; }
 .source-receipts li { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; padding: 4px 6px; border-radius: 5px; background: #edf5f5; font-size: 12px; }
 .source-receipts time { color: #526875; font-variant-numeric: tabular-nums; }
+.source-table-wrap { overflow-x: auto; margin-top: 12px; border: 1px solid #dbe8e9; border-radius: 7px; }
+.source-table {
+  width: 100%;
+  border-spacing: 0;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  background: #fff;
+}
+.source-table th, .source-table td { padding: 6px 9px; border-bottom: 1px solid #e4eef0; text-align: center; }
+.source-table th { font-weight: 600; }
+.source-table thead th { background: #eaf2f4; }
+.source-table th:first-child { text-align: left; }
+.source-table :is(th, td):nth-child(4), .source-table :is(th, td):nth-child(5) { text-align: right; }
+.source-table tbody tr:last-child > * { border-bottom: 0; }
+.source-info { display: block; margin-top: 2px; font-size: 11px; color: #526875; }
 .sync-steps li.completed { color: #146663; }
 .sync-unavailable { color: #875320 !important; }
 .sync-caption, .muted { color: #526875; font-size: 13px; }

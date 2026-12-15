@@ -7,7 +7,7 @@
   </div>
 
   <ElDialog v-model="previewOpen" title="汇报预览" width="min(1420px, calc(100vw - 24px))"
-    align-center append-to-body destroy-on-close class="finance-glass-dialog" modal-class="finance-glass-overlay"
+    align-center :append-to-body="!inlinePreview" destroy-on-close class="finance-glass-dialog" modal-class="finance-glass-overlay"
     @closed="previewUrl = ''">
     <div class="report-image-frame" :class="{ zoomed }" tabindex="0" aria-label="看板图片预览">
       <img v-if="previewUrl" :src="previewUrl" alt="包含当前数据日期、指标与表格的看板汇报图片" />
@@ -31,6 +31,7 @@ import { captureWithFullWidth } from '@/utils/exportSize'
 const props = defineProps({
   target: { type: Object, default: null },
   disabled: Boolean,
+  inlinePreview: Boolean,
   filename: { type: String, required: true },
   background: { type: String, default: '#ffffff' },
   minWidth: { type: Number, default: 1200 },

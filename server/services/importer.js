@@ -11,6 +11,7 @@ import { normalizeCustomerName } from '../utils/customerName.js'
 import { todayDate, toDateOnly } from '../utils/date.js'
 import { toCityBatch } from './city.js'
 import { aliasSalesman } from '../constants/dept.js'
+import { withImportTransaction } from './importTransaction.js'
 
 const BIZ_TYPES = {
   billed_unpaid: {
@@ -92,7 +93,7 @@ function toText(v) {
  * @returns {Promise<{batchId:number, inserted:number, skippedCount:number,
  *          totalAmount:number, warnings:Array}>}
  */
-export async function importExcel(pool, { bizType, xlsxPath, snapshotDate }) {
+export async function importExcel(pool, { bizType, xlsxPath, snapshotDate, verify, transaction }) {
   const meta = BIZ_TYPES[bizType]
   if (!meta) throw new Error(`未知业务类型: ${bizType}`)
 
@@ -106,6 +107,9 @@ export async function importExcel(pool, { bizType, xlsxPath, snapshotDate }) {
     defval: null,
   })
   const dataRows = rows.slice(1).filter((r) => r && r[0] !== null && String(r[0]).trim() !== '')
+  if (verify && (toText(rows[0]?.[0]) !== meta.nameField || toText(rows[0]?.[6]) !== meta.label)) {
+    throw new Error('表头中的单据编号或余额列与当前业务不符')
+  }
 
   // ---------- 转换 + 质量校验 ----------
   const records = []
@@ -232,11 +236,8 @@ export async function importExcel(pool, { bizType, xlsxPath, snapshotDate }) {
   const grandTotal = Math.round(sumTotal * 100) / 100
 
   // ---------- 入库（事务，同类型同日覆盖）----------
-  const client = await pool.connect()
   let batchId
-  try {
-    await client.query('BEGIN')
-
+  await withImportTransaction(pool, async (client) => {
     await client.query(
       'DELETE FROM import_batch WHERE biz_type = $1 AND snapshot_date = $2',
       [bizType, snapshot]
@@ -309,13 +310,8 @@ export async function importExcel(pool, { bizType, xlsxPath, snapshotDate }) {
       ])
     }
 
-    await client.query('COMMIT')
-  } catch (err) {
-    await client.query('ROLLBACK')
-    throw err
-  } finally {
-    client.release()
-  }
+    await verify?.(client, { rows: records.length, amount: grandTotal, batchId })
+  }, transaction)
 
   return {
     batchId,
@@ -398,7 +394,7 @@ export { parsePlatformCustomerCity }
 //   12 采购单价  13 销售单价  14 销售金额  15 销售金额合计  16 导单销售金额
 //   17 自检  18 差异调整  19 报账方案编号  20 挂账客户  21 业务员  22 备注
 // ------------------------------------------------------------
-export async function importCustomerPlatformUnpaid(pool, { xlsxPath, snapshotDate }) {
+export async function importCustomerPlatformUnpaid(pool, { xlsxPath, snapshotDate, verify }) {
   const snapshot = snapshotDate || todayDate()
 
   const wb = XLSX.readFile(xlsxPath, { cellDates: false })
@@ -417,6 +413,9 @@ export async function importCustomerPlatformUnpaid(pool, { xlsxPath, snapshotDat
   // 按表头列名定位，兼容 23 列（桌面手动导出「表格视图」）与 27 列（云端 kdocs_pull 抓取）两种结构
   const colIdx = {}
   header.forEach((h, i) => { if (h) colIdx[h] = i })
+  if (verify && (colIdx['销售金额'] === undefined || colIdx['客户订单号'] === undefined)) {
+    throw new Error('客户平台源表缺少销售金额或客户订单号')
+  }
   const at = (r, name) => (colIdx[name] === undefined ? null : r[colIdx[name]])
 
   const col = (v) => (v === null || v === undefined || v === '' ? null : String(v).trim())
@@ -515,9 +514,7 @@ export async function importCustomerPlatformUnpaid(pool, { xlsxPath, snapshotDat
   // （实测 09-24 与 09-28 两批的行数/金额/最早最晚订单日期逐项一致）。
   // 这种批入库后，「较上期」恒为 0.0%，看板失去意义，而且会把真正的上期挤掉。
   //
-  // 判定：取比本次快照更早的最近一批，比较「行数 + 销售金额 + 订单日期范围」，
-  // 三者全等即视为重复，**不写入本次快照**（相当于这次抓取白跑，源表没更新）。
-  // 用订单日期范围而不是逐行 diff：前者一次查询就能拿到，且对「同数据不同顺序」也成立。
+  // 先用行数、销售金额和订单日期范围筛出候选重复批，再逐行核对内容。
   if (records.length > 0) {
     const early = await pool.connect()
     try {
@@ -528,7 +525,7 @@ export async function importCustomerPlatformUnpaid(pool, { xlsxPath, snapshotDat
                 MIN(order_date)                   AS eo,
                 MAX(order_date)                   AS lo
            FROM customer_platform_unpaid
-          WHERE snapshot_date < $1::date
+          WHERE snapshot_date <= $1::date
           GROUP BY snapshot_date
           ORDER BY snapshot_date DESC
           LIMIT 1`,
@@ -545,7 +542,23 @@ export async function importCustomerPlatformUnpaid(pool, { xlsxPath, snapshotDat
         const pLo = prev.lo ? toDateOnly(prev.lo) : null
         const sameRange = myEo === pEo && myLo === pLo
 
+        // 相同的总额和日期范围不足以排除订单内容变更。核对所有行，
+        // EXCEPT ALL 也保留同一个订单里完全相同的重复商品行。
+        let identical = false
         if (sameCount && sameAmount && sameRange) {
+          const { rows } = await early.query(
+            `SELECT NOT EXISTS (
+               SELECT to_jsonb(t) - ARRAY['id','snapshot_date','created_at']
+                 FROM customer_platform_unpaid t WHERE snapshot_date = $1
+               EXCEPT ALL
+               SELECT to_jsonb(r) - ARRAY['id','snapshot_date','created_at']
+                 FROM jsonb_populate_recordset(NULL::customer_platform_unpaid, $2::jsonb) r
+             ) AS identical`,
+            [toDateOnly(prev.snapshot_date), JSON.stringify(records)],
+          )
+          identical = rows[0].identical
+        }
+        if (identical) {
           console.log(
             `[import] 跳过重复批 ${snapshot}：与 ${toDateOnly(prev.snapshot_date)} 内容完全相同` +
             `（${records.length} 行 / ${grandTotal} / ${myEo}~${myLo}），源表未更新`
@@ -592,6 +605,7 @@ export async function importCustomerPlatformUnpaid(pool, { xlsxPath, snapshotDat
       )
     }
 
+    await verify?.(client, { rows: records.length, amount: grandTotal })
     await client.query('COMMIT')
   } catch (err) {
     await client.query('ROLLBACK')

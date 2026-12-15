@@ -7,6 +7,7 @@
           数据日期 {{ summary.snapshotDate }}
         </el-tag>
       </template>
+      <RouterLink class="stat-detail-link no-export" to="/briefing">回款简报</RouterLink>
       <ReportImageActions :target="homeEl"
         :disabled="loading || !summary.hasData" :min-width="sumCards.length > 1 ? 1630 : 1200" :min-height="800"
         :filename="`看板_${summary.bizLabel || biz.label}_${summary.snapshotDate || ''}.png`" />
@@ -59,14 +60,16 @@
           <span v-if="summary.skippedCount > 0">
             导入时跳过 <b>{{ summary.skippedCount }}</b> 行脏数据（分类为空且账龄分档全为 0）
           </span>
-          <span v-if="summary.warnAgingCount > 0">
-            <b>{{ summary.warnAgingCount }}</b> 行账龄分档与总额不符，已在明细分页中标记
-          </span>
+          <RouterLink v-if="summary.warnAgingCount > 0" class="quality-link"
+            :to="{ name: 'Detail', query: { bizType: current, quality: 'aging' } }">
+            <b>{{ summary.warnAgingCount }}</b> 行账龄分档与总额不符 · 查看问题明细
+          </RouterLink>
           <!-- 2026-11-03：源表日期为空是另一种问题，账龄只能按最长档兜底，
                不能说成「分档与总额不符」（文案误导，用户会以为数字错了）。 -->
-          <span v-if="summary.warnDateCount > 0">
-            <b>{{ summary.warnDateCount }}</b> 行源表日期为空（账龄已按最长档暂记），已在明细分页中标记
-          </span>
+          <RouterLink v-if="summary.warnDateCount > 0" class="quality-link"
+            :to="{ name: 'Detail', query: { bizType: current, quality: 'date' } }">
+            <b>{{ summary.warnDateCount }}</b> 行源表日期缺失或无效（账龄按最长档暂记） · 查看问题明细
+          </RouterLink>
         </div>
       </el-alert>
 
@@ -74,7 +77,7 @@
         <dl class="stat-row">
           <div class="stat-item stat-primary">
             <dt>余额总额</dt>
-            <dd class="stat-value"><span>{{ num(summary.total) }}</span> <small>元</small></dd>
+            <dd class="stat-value"><span :key="summary.total">{{ num(summary.total) }}</span> <small>元</small></dd>
             <dd v-if="deltas.total && deltas.total.cls !== 'is-flat'" class="stat-delta" :class="deltas.total.cls">
               {{ deltas.total.text }} <span v-if="deltas.total.pct">（{{ deltas.total.pct }}）</span>
             </dd>
@@ -84,7 +87,7 @@
               3 个月以上
               <RouterLink class="stat-detail-link" :to="{ name: 'Detail', query: { agingBucket: 'over3m' } }">查看明细</RouterLink>
             </dt>
-            <dd class="stat-value"><span>{{ num(summary.over3m) }}</span> <small>元</small></dd>
+            <dd class="stat-value"><span :key="summary.over3m">{{ num(summary.over3m) }}</span> <small>元</small></dd>
             <dd class="stat-context">
               占比 {{ (summary.over3mRatio * 100).toFixed(1) }}%
               <span v-if="deltas.over3m && deltas.over3m.cls !== 'is-flat'" class="stat-delta" :class="deltas.over3m.cls">
@@ -94,7 +97,7 @@
           </div>
           <div class="stat-item">
             <dt>单据数</dt>
-            <dd class="stat-value"><span>{{ summary.invoiceCount }}</span> <small>单</small></dd>
+            <dd class="stat-value"><span :key="summary.invoiceCount">{{ summary.invoiceCount }}</span> <small>单</small></dd>
             <dd class="stat-context">
               {{ summary.customerCount }} 个客户
               <span v-if="deltas.invoiceCount && deltas.invoiceCount.cls !== 'is-flat'" class="stat-delta">
@@ -104,7 +107,7 @@
           </div>
           <div class="stat-item">
             <dt>涉及部门</dt>
-            <dd class="stat-value"><span>{{ summary.deptCount }}</span> <small>个</small></dd>
+            <dd class="stat-value"><span :key="summary.deptCount">{{ summary.deptCount }}</span> <small>个</small></dd>
             <dd v-if="deltas.deptCount && deltas.deptCount.cls !== 'is-flat'" class="stat-delta">
               {{ deltas.deptCount.text }} 个
             </dd>
@@ -130,7 +133,6 @@
               <col class="matrix-owner" />
               <col class="matrix-owner" />
               <col v-for="col in AGING_COLUMNS" :key="col.field" class="matrix-bucket" />
-              <col class="matrix-amount-col" />
               <col class="matrix-count-col" />
             </colgroup>
             <thead>
@@ -138,7 +140,6 @@
                 <th scope="col">部门</th>
                 <th scope="col">主要业务员</th>
                 <th v-for="col in AGING_COLUMNS" :key="col.field" scope="col">{{ col.label }}</th>
-                <th scope="col" class="matrix-total" aria-sort="descending">金额合计</th>
                 <th scope="col">单数</th>
               </tr>
             </thead>
@@ -149,19 +150,16 @@
                 <td v-for="col in AGING_COLUMNS" :key="col.field" :class="{ 'is-zero': !row[col.field] }">
                   {{ row[col.field] ? num(row[col.field]) : '—' }}
                 </td>
-                <td class="matrix-total">{{ num(row.total) }}</td>
                 <td>{{ row.docCount }}</td>
               </tr>
               <tr v-if="!matrixRows.length">
-                <td class="matrix-empty" colspan="9">暂无部门账龄数据</td>
+                <td class="matrix-empty" :colspan="AGING_COLUMNS.length + 3">暂无部门账龄数据</td>
               </tr>
             </tbody>
             <tfoot v-if="matrixRows.length">
               <tr>
-                <th scope="row">合计</th>
-                <td></td>
+                <th scope="row" colspan="2">合计 <span class="matrix-grand-total">{{ num(matrixTotals.total) }} 元</span></th>
                 <td v-for="col in AGING_COLUMNS" :key="col.field">{{ num(matrixTotals[col.field]) }}</td>
-                <td class="matrix-total">{{ num(matrixTotals.total) }}</td>
                 <td>{{ matrixTotals.docCount }}</td>
               </tr>
             </tfoot>
@@ -798,6 +796,7 @@ useAutoRefresh(loadAll)
 /* 头部已交给 PageHeader 组件统一（标题字号、日期标签、右侧导出按钮位置） */
 .warn-alert { margin-bottom: 18px; }
 .warn-body { font-size: 13px; line-height: 1.9; }
+.quality-link { display: block; width: fit-content; color: #87530c; text-decoration: underline; text-underline-offset: 3px; }
 .overview-strip { background: #fff; border: 1px solid #dce5e9; border-radius: 8px; overflow: hidden; }
 .stat-row { display: grid; grid-template-columns: 1.2fr 1.2fr 1fr 0.75fr; margin: 0; }
 .stat-item { min-width: 0; padding: 13px 16px; border-inline-end: 1px solid #e3ebee; }
@@ -806,6 +805,17 @@ useAutoRefresh(loadAll)
 .stat-item dd { margin: 0; }
 .stat-value { color: #263f4d; font-size: clamp(17px, 2vw, 26px); line-height: 1.25; font-weight: 700; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .stat-primary .stat-value { color: #146663; }
+@media (prefers-reduced-motion: no-preference) {
+  .home:not(.is-report-capture) .stat-value > span {
+    display: inline-block;
+    max-width: 100%;
+    animation: reveal-number 190ms ease-out;
+  }
+}
+@keyframes reveal-number {
+  from { transform: translateY(4px); opacity: .55; }
+  to { transform: none; opacity: 1; }
+}
 .stat-aging .stat-value { color: #935314; }
 .stat-value small { color: #506574; font-size: 12px; font-weight: 400; white-space: nowrap; }
 .stat-context, .stat-delta { color: #506574; font-size: 12px; }
@@ -905,16 +915,16 @@ useAutoRefresh(loadAll)
 .matrix { width: 100%; min-width: 900px; table-layout: fixed; border-spacing: 0; font-size: 13px; font-variant-numeric: tabular-nums; color: #263f4d; }
 .matrix th, .matrix td { padding: 9px 10px; border-bottom: 1px solid #e4ecef; text-align: center; white-space: nowrap; }
 .matrix thead th { background: #eaf2f4; font-weight: 650; }
-.matrix-owner { width: 12%; }
-.matrix-bucket { width: 11%; }
-.matrix-amount-col { width: 14%; }
+.matrix-owner { width: 15%; }
+.matrix-bucket { width: 12.6%; }
 .matrix-count-col { width: 7%; }
 .matrix th:nth-child(n+3), .matrix td:nth-child(n+3) { border-inline-start: 1px solid #e4ecef; padding-inline: 7px; }
 .matrix th:first-child, .matrix :is(th, td):nth-child(2) { text-align: left; overflow: hidden; text-overflow: ellipsis; }
 .matrix th:first-child { position: sticky; left: 0; background: #fff; }
 .matrix thead th:first-child { background: #eaf2f4; }
 .matrix tbody tr:hover > * { background: #f2f8f8; }
-.matrix .matrix-total { font-weight: 700; }
+.matrix-grand-total { margin-inline-start: 8px; color: #146663; }
+.matrix tfoot td:nth-child(2) { text-align: center; }
 .matrix .is-zero { color: #748892; font-weight: 400; }
 .matrix tfoot tr > * { background: #eaf2f4 !important; font-weight: 700; border-bottom: 0; }
 .matrix .matrix-empty { padding: 20px; text-align: center; color: #526875; }

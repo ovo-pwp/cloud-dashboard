@@ -48,10 +48,15 @@ import {
 } from 'element-plus'
 // 样式仍用全量 CSS（体积小；逐组件引样式容易漏，收益也不大）
 import 'element-plus/dist/index.css'
+import 'element-plus/theme-chalk/dark/css-vars.css'
+import '@/assets/dark.css'
 import App from './App.vue'
 import router from './router'
 import { setUnauthorizedHandler, clearAuthToken } from './api'
 
+try {
+  document.documentElement.classList.toggle('dark', localStorage.getItem('finance:theme') === 'dark')
+} catch { /* 浏览器可能禁用本地存储。 */ }
 const app = createApp(App)
 
 const EP_COMPONENTS = [

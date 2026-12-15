@@ -14,6 +14,7 @@ import fs from 'node:fs'
 import { normalizeCustomerName } from '../utils/customerName.js'
 import XLSX from 'xlsx'
 import { query, pool } from '../db/pool.js'
+import { withImportTransaction } from './importTransaction.js'
 import { normalizeDept } from '../constants/dept.js'
 
 export const CUSTOMER_INVOICE_BIZ_TYPE = 'customer_invoice'
@@ -91,7 +92,7 @@ const iso = (d) =>
  * 导入一张导出 xlsx（全量替换）。
  * @returns {Promise<{inserted:number, skipped:number, invoiceTotal:number, payTotal:number, warnings:string[]}>}
  */
-export async function importCustomerInvoice(pool, { xlsxPath }) {
+export async function importCustomerInvoice(pool, { xlsxPath, verify, transaction }) {
   if (!fs.existsSync(xlsxPath)) throw new Error(`找不到导出文件：${xlsxPath}`)
 
   const wb = XLSX.readFile(xlsxPath, { cellDates: false })
@@ -104,6 +105,9 @@ export async function importCustomerInvoice(pool, { xlsxPath }) {
     if (h && COL_MAP[h]) idx[COL_MAP[h]] = i
   })
   const missing = COLS.filter((c) => idx[c] === undefined)
+  if (verify && ['plan_no', 'invoice_amount', 'pay_amount', 'customer'].some((key) => missing.includes(key))) {
+    throw new Error('客户开票源表缺少单号、挂账客户或金额字段')
+  }
   const warnings = []
   if (missing.length) warnings.push('导出缺少列：' + missing.join(', '))
 
@@ -133,9 +137,7 @@ export async function importCustomerInvoice(pool, { xlsxPath }) {
     records.push(rec)
   }
 
-  const client = await pool.connect()
-  try {
-    await client.query('BEGIN')
+  return withImportTransaction(pool, async (client) => {
     await client.query(`DELETE FROM ${TABLE}`)
     // 分批插入，避免单条 SQL 参数过多（19 列 × 200 行 = 3800 个参数）
     const CHUNK = 200
@@ -153,7 +155,7 @@ export async function importCustomerInvoice(pool, { xlsxPath }) {
         v
       )
     }
-    await client.query('COMMIT')
+    await verify?.(client, { rows: records.length, amount: invoiceTotal, secondary: payTotal })
     return {
       inserted: records.length,
       skipped,
@@ -161,12 +163,7 @@ export async function importCustomerInvoice(pool, { xlsxPath }) {
       payTotal: Math.round(payTotal * 100) / 100,
       warnings,
     }
-  } catch (e) {
-    await client.query('ROLLBACK')
-    throw e
-  } finally {
-    client.release()
-  }
+  }, transaction)
 }
 
 /** 一行数据 → 接口返回的形状 */
@@ -215,7 +212,7 @@ const RECON_NUM = new Set([
 ])
 
 /** 导入《客户对账明细表》导出（全量替换） */
-export async function importCustomerRecon(pool, { xlsxPath }) {
+export async function importCustomerRecon(pool, { xlsxPath, verify }) {
   if (!fs.existsSync(xlsxPath)) throw new Error(`找不到导出文件：${xlsxPath}`)
   const wb = XLSX.readFile(xlsxPath, { cellDates: false })
   const rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, defval: null })
@@ -229,6 +226,9 @@ export async function importCustomerRecon(pool, { xlsxPath }) {
 
   const records = []
   let shipTotal = 0
+  if (verify && ['contract_no', 'uninvoiced_amount', 'ship_amount', 'customer'].some((key) => idx[key] === undefined)) {
+    throw new Error('客户对账源表缺少合同号、挂账客户或金额字段')
+  }
   for (const r of data) {
     const rec = {}
     for (const col of RECON_COLS) {
@@ -263,6 +263,10 @@ export async function importCustomerRecon(pool, { xlsxPath }) {
         `INSERT INTO ${RECON_TABLE} (${RECON_COLS.join(',')}) VALUES ${p.join(',')}`,
         v
       )
+    }
+    if (verify) {
+      const shipped = records.reduce((sum, record) => sum + (record.ship_amount || 0), 0)
+      await verify(client, { rows: records.length, amount: shipTotal, secondary: shipped })
     }
     await client.query('COMMIT')
     return {

@@ -50,7 +50,10 @@ export async function downloadCustomerDebt(rows, products, snapshotDate) {
 
   const width = [21, 7, 13, 13, 9, 13, 12, 13]
   headers.forEach((label, index) => {
-    sheet.getColumn(index + 1).width = index === noteColumn ? 24 : width[index] || Math.min(14, Math.max(10, label.length + 4))
+    let size = width[index] || Math.min(14, Math.max(10, label.length + 4))
+    if (index >= productStart && index < checkColumn && label.length > 9) size = 20
+    if (index === noteColumn) size = 24
+    sheet.getColumn(index + 1).width = size
   })
   sheet.mergeCells(1, 1, 1, headers.length)
   sheet.mergeCells(2, 1, 2, productStart)

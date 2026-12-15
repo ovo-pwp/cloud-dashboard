@@ -27,6 +27,18 @@ const routes = [
     redirect: '/homepage',
     children: [
       {
+        path: 'collections',
+        name: 'Collections',
+        component: () => import('@/views/CollectionOverview.vue'),
+        meta: { title: '催款跟进' },
+      },
+      {
+        path: 'briefing',
+        name: 'Briefing',
+        component: () => import('@/views/Briefing.vue'),
+        meta: { title: '回款简报' },
+      },
+      {
         path: 'homepage',
         name: 'Homepage',
         component: () => import('@/views/Homepage.vue'),

@@ -205,8 +205,8 @@ export function getSystemConfig() {
 }
 
 /** 启动一次数据同步（抓云端 → 入库），后台执行；需登录 */
-export function startSync() {
-  return request.post('/sync')
+export function startSync(source = 'all') {
+  return request.post('/sync', { source })
 }
 
 /** 查询同步进度（含滚动日志） */

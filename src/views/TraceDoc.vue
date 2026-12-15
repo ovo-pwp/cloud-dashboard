@@ -152,7 +152,8 @@
 </template>
 
 <script setup>
-import { ref, reactive } from 'vue'
+import { ref, reactive, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { ElMessage, ElTable, ElTableColumn } from 'element-plus'
 import request from '@/api/request'
 import PageHeader from '@/components/PageHeader.vue'
@@ -198,6 +199,14 @@ async function query(kw) {
 function run() {
   query(docNo.value)
 }
+
+const route = useRoute()
+watch(() => route.query.docNo, (value) => {
+  if (typeof value === 'string' && value.trim()) {
+    docNo.value = value
+    run()
+  }
+}, { immediate: true })
 
 function onPick(row) {
   docNo.value = row.docNo

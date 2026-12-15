@@ -21,6 +21,7 @@ import path from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { query, pool } from '../db/pool.js'
+import { selectedSources, summarizeResults, syncSources } from './syncSources.js'
 import { resolveExecutable } from '../utils/executable.js'
 import { writeCustomerDailySnapshot } from './customerDaily.js'
 import { refreshPayInfo, autoAnnotatePayments } from './autoNote.js'
@@ -74,6 +75,7 @@ const STALE_AFTER_MINUTES = Math.max(1, Number(process.env.SYNC_STALE_AFTER_MINU
 
 const TRIGGER_LABEL = {
   manual: '网页端手动',
+  manual_source: '手动指定数据源',
   scheduler: '定时轮询',
 }
 
@@ -244,7 +246,7 @@ export async function releaseSyncLock(
 async function flushRun(id, { step, log }) {
   if (!id) return
   try {
-    await query(`UPDATE sync_run SET step = $2, log = $3 WHERE id = $1`, [id, step, log])
+    await query(`UPDATE sync_run SET step = $2, log = $3 WHERE id = $1 AND active`, [id, step, log])
   } catch {
     /* 刷进度失败不影响同步本身 */
   }
@@ -290,7 +292,7 @@ function readCommandLine(pid) {
         '-NoProfile',
         '-NonInteractive',
         '-Command',
-        `(Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}').CommandLine`,
+        `[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); (Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}').CommandLine`,
       ],
       { windowsHide: true }
     )
@@ -303,6 +305,7 @@ function readCommandLine(pid) {
       try { ps.kill() } catch { /* ignore */ }
       done('')
     }, 5000)
+    ps.stdout.setEncoding('utf8')
     ps.stdout.on('data', (b) => { out += b })
     ps.on('error', () => done(''))
     ps.on('close', () => done(out.trim()))
@@ -431,14 +434,12 @@ export async function initSyncState() {
  */
 export async function collectSources() {
   const { rows: batches } = await query(
-    `SELECT biz_type,
+    `SELECT DISTINCT ON (biz_type) biz_type,
             to_char(snapshot_date, 'YYYY-MM-DD') AS snapshot_date,
             imported_at, row_count, total_amount
        FROM import_batch
-      WHERE (biz_type, id) IN (
-            SELECT biz_type, MAX(id) FROM import_batch
-            GROUP BY biz_type)
-      ORDER BY biz_type`
+      WHERE biz_type IN ('billed_unpaid', 'shipped_uninvoiced')
+      ORDER BY biz_type, snapshot_date DESC, id DESC`
   )
   const sources = batches.map((b) => ({
     key: b.biz_type,
@@ -454,7 +455,7 @@ export async function collectSources() {
   // 见 server/routes/receivable.js 里 CPU_AMOUNT_COL 的说明。
   const cp = await query(
     `SELECT to_char(snapshot_date, 'YYYY-MM-DD') AS d,
-            COUNT(*)::int AS cnt,
+            MAX(created_at) AS imported_at, COUNT(*)::int AS cnt,
             COALESCE(SUM(sales_amount), 0) AS total
        FROM customer_platform_unpaid
       WHERE snapshot_date = (SELECT MAX(snapshot_date) FROM customer_platform_unpaid)
@@ -465,7 +466,7 @@ export async function collectSources() {
       key: 'customer_platform_unpaid',
       label: '客户平台未回款',
       snapshotDate: cp.rows[0].d,
-      importedAt: null,
+      importedAt: cp.rows[0].imported_at,
       rows: Number(cp.rows[0].cnt),
       totalAmount: Number(cp.rows[0].total),
     })
@@ -473,29 +474,58 @@ export async function collectSources() {
   return sources
 }
 
-/** 读取当前状态（不含日志时可裁剪） */
-export function getSyncState({ withLog = true } = {}) {
+/** Read the latest run passively. A local preview can share the scheduler's database. */
+export async function getLatestSyncState() {
+  let snapshot = state
+  if (!state.running) {
+    const { rows } = await query('SELECT * FROM sync_run ORDER BY id DESC LIMIT 1')
+    if (state.running) return getSyncState()
+    if (rows[0]) snapshot = rowToState(rows[0])
+  }
+  const st = getSyncState({ snapshot })
+  if (!st.running) {
+    const sources = await collectSources()
+    st.sources = sources
+    const byKey = new Map(sources.map((source) => [source.key, source]))
+    const { rows } = await query(
+      `SELECT to_regclass('customer_invoice') AS customer_invoice, to_regclass('customer_recon') AS customer_recon`
+    )
+    for (const source of syncSources.filter((item) => item.report && rows[0]?.[item.key])) {
+      const { rows: totals } = await query(
+        `SELECT COUNT(*)::int AS count, MAX(imported_at) AS imported_at,
+                SUM(${source.amount}) AS amount FROM ${source.table}`
+      )
+      const total = totals[0]
+      byKey.set(source.key, { importedAt: total.imported_at, rows: total.count, totalAmount: Number(total.amount) })
+    }
+    st.syncSources = st.syncSources.map((source) => ({ ...source, ...byKey.get(source.key) }))
+  }
+  return st
+}
+
+export function getSyncState({ withLog = true, snapshot = state } = {}) {
   return {
-    running: state.running,
-    startedAt: state.startedAt,
-    finishedAt: state.finishedAt,
-    ok: state.ok,
-    message: state.message,
-    step: state.step,
-    elapsedMs: state.startedAt
-      ? (state.finishedAt ? new Date(state.finishedAt) : new Date()) - new Date(state.startedAt)
+    running: snapshot.running,
+    startedAt: snapshot.startedAt,
+    finishedAt: snapshot.finishedAt,
+    ok: snapshot.ok,
+    message: snapshot.message,
+    step: snapshot.step,
+    elapsedMs: snapshot.startedAt
+      ? (snapshot.finishedAt ? new Date(snapshot.finishedAt) : new Date()) - new Date(snapshot.startedAt)
       : 0,
-    log: withLog ? state.log.filter((line) => !line.startsWith(RESULT_PREFIX)).slice(-120) : [],
-    sources: state.sources || null,
-    manualSourceCount: 5,
-    sourceResults: readSourceResults(state.log),
+    log: withLog ? snapshot.log.filter((line) => !line.startsWith(RESULT_PREFIX)).slice(-120) : [],
+    sources: snapshot.sources || null,
+    manualSourceCount: syncSources.length,
+    syncSources: syncSources.map(({ key, label }) => ({ key, label })),
+    sourceResults: readSourceResults(snapshot.log),
     // 持久化后新增的字段（前端可选使用）
-    runId: state.runId,
-    trigger: state.trigger,
-    triggerLabel: state.trigger ? TRIGGER_LABEL[state.trigger] || state.trigger : null,
-    host: state.host,
-    interrupted: state.step === 'interrupted',
-    persistedAtBoot: state.persistedAtBoot || false,
+    runId: snapshot.runId,
+    trigger: snapshot.trigger,
+    triggerLabel: snapshot.trigger ? TRIGGER_LABEL[snapshot.trigger] || snapshot.trigger : null,
+    host: snapshot.host,
+    interrupted: snapshot.step === 'interrupted',
+    persistedAtBoot: snapshot.persistedAtBoot || false,
   }
 }
 
@@ -575,7 +605,10 @@ export async function acquireSyncLockWithRecovery({ trigger = 'manual', reflect 
  *
  * @returns {Promise<{started: boolean, reason?: string, missing?: string[]}>}
  */
-export async function startSync({ trigger = 'manual' } = {}) {
+export async function startSync({ trigger = 'manual', source = 'all' } = {}) {
+  const targets = selectedSources(source)
+  if (!targets.length) return { started: false, reason: 'invalid-source' }
+  if (source !== 'all') trigger = 'manual_source'
   if (state.running) {
     return { started: false, reason: 'busy' }
   }
@@ -591,13 +624,17 @@ export async function startSync({ trigger = 'manual' } = {}) {
     return { started: false, reason: 'preflight', missing }
   }
 
-  const lock = await acquireSyncLockWithRecovery({ trigger })
+  const lock = process.env.SYNC_SECONDARY_CONTROLLER === 'true'
+    ? await acquireSyncLock({ trigger })
+    : await acquireSyncLockWithRecovery({ trigger })
   if (!lock.ok) return { started: false, reason: 'busy' }
 
   // 锁已经拿到，内存状态也已由 acquireSyncLock 置为「运行中」
-  pushLog(`收到同步请求（${TRIGGER_LABEL[trigger] || trigger}），开始执行…`)
+  const scope = source === 'all' ? '全部源表' : targets.map(({ label }) => label).join('、')
+  pushLog(`收到同步请求（${TRIGGER_LABEL[trigger] || trigger}），开始同步${scope}…`)
 
-  const child = spawn(process.execPath, [SYNC_SCRIPT, '--all'], {
+  const args = source === 'all' ? ['--all'] : ['--source', source]
+  const child = spawn(process.execPath, [SYNC_SCRIPT, ...args], {
     cwd: PROJECT_ROOT,
     env: { ...process.env, NO_COLOR: '1' },
     windowsHide: true,
@@ -639,7 +676,7 @@ export async function startSync({ trigger = 'manual' } = {}) {
     clearInterval(flushTimer)
     const results = readSourceResults(state.log)
     const updated = results?.filter((result) => result.status === 'updated')
-    const ok = code === 0 && (!results || updated.length === results.length)
+    const ok = code === 0 && (!results || summarizeResults(results).ok)
 
     // 成功与否都尝试刷新快照，失败时前端仍能看到库里当前真实状态
     try {
@@ -666,7 +703,7 @@ export async function startSync({ trigger = 'manual' } = {}) {
         pushLog(`  ⚠ 回款备注自动标注失败：${err.message}`)
       }
     }
-    if (updated ? updated.length > 0 : ok) {
+    if (updated ? updated.some(({ key }) => key === 'billed_unpaid' || key === 'shipped_uninvoiced') : ok) {
       try {
         const snap = await writeCustomerDailySnapshot(pool)
         pushLog(`  · 客户欠款日快照：${snap.snapshotDate}（${snap.rows} 个客户）`)
@@ -689,15 +726,12 @@ export async function startSync({ trigger = 'manual' } = {}) {
 
   child.on('close', (code) => {
     const results = readSourceResults(state.log)
-    const updated = results?.filter(({ status }) => status === 'updated').length
-    const skipped = results?.filter(({ status }) => status === 'skipped').length
-    const failed = results?.filter(({ status }) => status === 'failed').length
     finish({
       code,
       step: code === 0 ? 'done' : 'error',
       message:
         results
-          ? `本轮同步完成，已更新 ${updated} 张，跳过 ${skipped} 张，失败 ${failed} 张`
+          ? `${scope}同步完成，${summarizeResults(results).message}`
           : code === 0
           ? '同步完成，看板已是最新数据'
           : code === 1

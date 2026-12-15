@@ -127,13 +127,16 @@ node server/db/migrate-login-log.js    # 幂等，可重复执行
 也可以单独运行（不依赖 bat）：
 
 ```bash
-node sync.js            # 抓取 + 入库（全自动）
+node sync.js            # 同步未回款、客户开票、未开票、客户平台
+node sync.js --source billed_unpaid   # 同时更新未回款、客户开票
+node sync.js --source customer_invoice # 同上
 node sync.js --import   # 只入库（用已抓好的本地文件）
 node sync.js --pull     # 只抓取（不入库）
 ```
 
-> 后端运行时，若 `IMPORT_WATCH_ENABLED=true`，watcher 会监控「应收看板-数据导出」目录，
-> 抓完 15 秒内自动入库（与网页按钮双保险，导入幂等同日覆盖）。当前为 `false`（只用网页按钮触发）。
+定时任务每轮都从 WPS 客户开票明细表读取一次原始记录，分别生成已开票未回款和客户开票明细。两份文件都更新且校验通过后才一起提交。任一失败保留两张表的上一版。`REPORTS_REFRESH_HOURS` 仅控制客户对账明细的定时刷新。
+
+运行同步服务时保持 `IMPORT_WATCH_ENABLED=false`，以免旧的目录监听器逐文件导入。离线执行 `--import` 时请使用同一轮导出的两份文件。
 
 ### 同步状态与并发保护
 

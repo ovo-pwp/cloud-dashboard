@@ -20,6 +20,7 @@
             注意不是点头像）-> 选「龙虾专属入口」-> 点【仅复制 Token】。
   Token 失效时本脚本会明确提示（错误码 400006）。
 """
+from copy import deepcopy
 import json
 import os
 import re
@@ -701,6 +702,22 @@ def apply_view_filter(recs, spec, tag=""):
     return out
 
 
+def fetch_view(mcp, key, shared):
+    """同一次同步内，未回款和客户开票使用相同的原始记录，分别做字段映射和过滤。"""
+    spec = TABLES[key]
+    sheet_id = spec["sheet_id"]
+    if key not in ("未回款", "客户开票") or shared is None:
+        return fetch_records(mcp, sheet_id, spec["cols"], key)
+    if sheet_id in shared:
+        records = shared.pop(sheet_id)
+        log(f"    {key} 复用本轮开票原表 {len(records)} 条记录")
+        return records
+    records = fetch_records(mcp, sheet_id, spec["cols"], key)
+    # 后续清洗会原地修改嵌套字段，保留未加工的副本给另一个视图。
+    shared[sheet_id] = deepcopy(records)
+    return records
+
+
 def fetch_records(mcp, sheet_id, cols, tag=""):
     """分页拉取整表记录。
 
@@ -1101,10 +1118,11 @@ def main():
     if "未回款" in picked or "未开票" in picked:
         dept_map = build_dept_map(mcp)
         log(f"    [部门映射] 载入 {len(dept_map)} 个人名→战队")
+    shared = {} if {"未回款", "客户开票"}.issubset(picked) else None
     for _idx, key in enumerate(picked):
         spec = TABLES[key]
         try:
-            recs = fetch_records(mcp, spec["sheet_id"], spec["cols"], key)
+            recs = fetch_view(mcp, key, shared)
             # 先把别名值落到主字段（业务员←客户经理），过滤规则才读得到
             n_mat = materialize_aliases(recs, spec)
             if n_mat:

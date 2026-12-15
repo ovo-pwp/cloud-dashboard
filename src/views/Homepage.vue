@@ -40,7 +40,7 @@
 <script setup>
 import { computed } from 'vue'
 import {
-  ArrowRight, Collection, DataAnalysis, Document, Grid, Search, Setting, User, Wallet,
+  ArrowRight, Collection, DataAnalysis, DataBoard, Document, Grid, List, Search, Setting, User, Wallet,
 } from '@element-plus/icons-vue'
 import { BIZ, BIZ_LABEL } from '@/api'
 import { useAuth } from '@/composables/useAuth'
@@ -53,10 +53,12 @@ const { isAdmin } = useAuth()
 const tasks = [
   { name: '明细查询', path: '/detail', icon: Document, description: '按单号或客户核对金额、账龄和反馈' },
   { name: '客户欠款总览', path: '/customer-debt', icon: Wallet, description: '并排查看客户的未回款和未开票金额' },
+  { name: '催款跟进', path: '/collections', icon: List, description: '按销售查看未填单据和逾期承诺' },
   { name: '数据总览', path: '/home', icon: DataAnalysis, description: '看部门账龄、当日回款与新增' },
 ]
 
 const reportLinks = [
+  { name: '回款简报', path: '/briefing', icon: DataBoard },
   { name: '财务小组件', path: '/widgets', icon: Grid },
   { name: '客户平台未回款', path: '/customer-platform-unpaid', icon: Collection },
   { name: '平台订单明细', path: '/customer-platform-detail', icon: Document },

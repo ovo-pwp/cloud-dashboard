@@ -2,7 +2,7 @@
  * 定时轮询调度器：定期从金山文档/WPS 拉取最新数据并自动导入 PostgreSQL
  *
  * 工作流：
- *   1. 定时调用 kdocs_pull.py 拉取三张表，落到 IMPORT_WATCH_FOLDER
+ *   1. 定时调用 kdocs_pull.py 拉取本轮指定的表，落到 IMPORT_WATCH_FOLDER
  *   2. 拉取完成后，直接对目标文件执行 importExcel / importCustomerPlatformUnpaid
  *   3. 失败静默重试（记录日志），不中断后端服务
  *
@@ -21,12 +21,7 @@ import { resolveExecutable } from './utils/executable.js'
 import path from 'path'
 
 import { pool, query } from './db/pool.js'
-import { todayDate } from './utils/date.js'
-import {
-  importExcel,
-  importCustomerPlatformUnpaid,
-  CUSTOMER_PLATFORM_BIZ_TYPE,
-} from './services/importer.js'
+import { regularSources, runSourceBatch, syncSources, summarizeResults } from './services/syncSources.js'
 // 每天备份一次数据库：历史快照不可再生（源表只有「当前状态」），丢了无法重建
 import { runBackup } from './services/dbBackup.js'
 // 「当日回款」自动标注：判断每笔是真回款 / 补录 / 源表删行（2026-10-27 使用者要求「每天都是这样」）
@@ -39,13 +34,8 @@ import { writeCustomerDailySnapshot } from './services/customerDaily.js'
  * 低于这个值就不启动 Python 拉数（2026-11-19：内存不足导致进程被系统终止）。
  * 可用环境变量 SYNC_MIN_FREE_MEM_MB 调整；设成 0 可关闭这个闸门。
  */
-const SYNC_MIN_FREE_MEM_MB = Math.max(0, Number(process.env.SYNC_MIN_FREE_MEM_MB) || 700)
-import {
-  CUSTOMER_INVOICE_BIZ_TYPE,
-  CUSTOMER_INVOICE_OUT_NAME,
-  importCustomerInvoice,
-  importCustomerRecon,
-} from './services/customerInvoice.js'
+const configuredFreeMB = Number(process.env.SYNC_MIN_FREE_MEM_MB ?? 700)
+const SYNC_MIN_FREE_MEM_MB = Number.isFinite(configuredFreeMB) ? Math.max(0, configuredFreeMB) : 700
 import {
   acquireSyncLock,
   releaseSyncLock,
@@ -80,33 +70,8 @@ const EXPORT_DIR = (
   'C:/Users/Administrator/Desktop/应收看板-数据导出'
 ).replace(/\\/g, '/')
 
-// 与 sync.js 保持一致的表映射
-const TABLE_SPECS = [
-  { bizType: 'billed_unpaid',           outName: '(已开票未回款-每天)未回款.xlsx' },
-  { bizType: 'shipped_uninvoiced',      outName: '(已发货未开票-每天)未开票.xlsx' },
-  { bizType: 'customer_platform_unpaid', outName: '(客户未回款平台)未回款.xlsx' },
-  { bizType: CUSTOMER_INVOICE_BIZ_TYPE, outName: CUSTOMER_INVOICE_OUT_NAME },
-  // ⚠️ 2026-10-12 补：客户对账明细表（123）—— 先前漏了，导致「每日发货·回款」的左侧数据不更新
-  { bizType: 'customer_recon', outName: '(客户对账明细表)对账.xlsx' },
-]
-
 // ------------------------------------------------------------
-// 报表降频（2026-10-21）
-//
-// 背景：同步从 5-7 秒涨到 17 秒，实测 95% 的时间都在等金山文档接口
-//   （12 次分页往返，每次约 1 秒），入库只占 0.58 秒。
-//   而「客户开票明细」「客户对账明细」这两张报表是按天出数的，
-//   每小时拉一次纯属浪费 —— 它们占了 5 次分页请求（约 6 秒）。
-//
-// 做法：主表（未回款/未开票/客户平台）每小时照常拉；
-//   两张报表每 REPORTS_REFRESH_HOURS 小时才拉一次，其余轮次连导入也一起跳过
-//   （不导旧文件，避免拿陈旧 xlsx 去全量替换，也省掉无谓的写库）。
-// ------------------------------------------------------------
-const REPORT_BIZ_TYPES = new Set([CUSTOMER_INVOICE_BIZ_TYPE, 'customer_recon'])
-const CORE_SPECS = TABLE_SPECS.filter((s) => !REPORT_BIZ_TYPES.has(s.bizType))
-const REPORT_SPECS = TABLE_SPECS.filter((s) => REPORT_BIZ_TYPES.has(s.bizType))
-
-/** 报表刷新间隔（小时），默认 6；想恢复每小时全量就把环境变量设成 1 */
+// 客户对账明细按独立周期刷新；未回款、客户开票明细每轮一起更新。
 const REPORTS_REFRESH_HOURS = Math.max(1, Number(process.env.REPORTS_REFRESH_HOURS) || 6)
 const REPORTS_STATE_FILE = path.join(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -166,7 +131,7 @@ function errLog(...args) {
 }
 
 /** 调用 kdocs_pull.py 抓取数据，返回 { ok: boolean }
- *  withReports=false 时只拉三张主表（报表降频，见上方说明） */
+ *  withReports=false 只跳过客户对账明细 */
 function pull(withReports = true) {
   return new Promise((resolve) => {
     if (!existsSync(PULL_SCRIPT)) {
@@ -180,11 +145,11 @@ function pull(withReports = true) {
       return
     }
 
-    // 不传表名 = 拉全部；降频轮次只传三张主表，省掉 5 次分页请求（约 6 秒）
-    const args = withReports ? [PULL_SCRIPT] : [PULL_SCRIPT, '未回款', '未开票', '客户平台']
+    // 仅抓取本轮约定的表，避免外部脚本增加其他表后被自动拉取。
+    const args = [PULL_SCRIPT, ...(withReports ? syncSources : regularSources).map((source) => source.kdocsName)]
     log(withReports
-      ? '开始从金山文档拉取数据（含开票/对账报表）...'
-      : `开始从金山文档拉取数据（本轮跳过开票/对账报表，${REPORTS_REFRESH_HOURS} 小时刷新一次）...`)
+      ? '开始从金山文档拉取数据（含客户对账明细）...'
+      : `开始从金山文档拉取数据（未回款与客户开票一起更新，客户对账明细每 ${REPORTS_REFRESH_HOURS} 小时刷新一次）...`)
     const child = spawn(PYTHON_BIN, args, {
       stdio: ['ignore', 'pipe', 'pipe'],
     })
@@ -229,67 +194,6 @@ function pull(withReports = true) {
   })
 }
 
-/** 导入指定文件；失败时只记日志，不抛错 */
-async function importFile(tableSpec) {
-  const filePath = path.join(EXPORT_DIR, tableSpec.outName)
-  if (!existsSync(filePath)) {
-    log('  文件不存在，跳过: ' + tableSpec.outName)
-    return false
-  }
-  try {
-    const snapshotDate = todayDate()
-    let result
-    if (tableSpec.bizType === 'customer_recon') {
-      // 全量替换（当前状态表）
-      result = await importCustomerRecon(pool, { xlsxPath: filePath })
-      log('  ✓ ' + tableSpec.outName + ': ' + result.inserted + ' 条（已发货未开票 ' +
-          result.uninvoicedTotal.toLocaleString('en-US') + '）')
-    } else if (tableSpec.bizType === CUSTOMER_INVOICE_BIZ_TYPE) {
-      // 全量替换（当前状态表，不做历史快照）
-      result = await importCustomerInvoice(pool, { xlsxPath: filePath })
-      log('  ✓ ' + tableSpec.outName + ': ' + result.inserted + ' 条（开票 ' +
-          result.invoiceTotal.toLocaleString('en-US') + ' / 回款 ' +
-          result.payTotal.toLocaleString('en-US') + '）')
-    } else if (tableSpec.bizType === CUSTOMER_PLATFORM_BIZ_TYPE) {
-      result = await importCustomerPlatformUnpaid(pool, { xlsxPath: filePath, snapshotDate })
-      log('  ✓ ' + tableSpec.outName + ': ' + result.inserted + ' 条，金额 ' +
-          result.totalAmount.toLocaleString('en-US') + '（跳过 ' + result.skippedCount + ' 行）')
-    } else {
-      result = await importExcel(pool, { bizType: tableSpec.bizType, xlsxPath: filePath, snapshotDate })
-      log('  ✓ ' + tableSpec.outName + ': ' + result.inserted + ' 条，金额 ' +
-          result.totalAmount.toLocaleString('en-US') + '（跳过 ' + result.skippedCount + ' 行）')
-      if (result.warnings.length) {
-        log('  ⚠ ' + result.warnings.length + ' 行账龄分档与总额不符')
-      }
-      // 「当日回款」自动标注：导入完才有新批次，此时 pay-info.json 也是刚拉的
-      if (tableSpec.bizType === 'billed_unpaid') {
-        try {
-          const pi = await refreshPayInfo()
-          const an = await autoAnnotatePayments('billed_unpaid')
-          if (an.skipped) {
-            log('  · 回款备注自动标注跳过：' + (an.reason || '') + (pi.reason ? ' / pay-info ' + pi.reason : ''))
-          } else {
-            log(`  ✓ 回款备注自动标注：写 ${an.written} 条、保留人工 ${an.keptManual} 条` +
-                (an.removed ? `（本批少了 ${an.removed} 单）` : '（本批无变动）'))
-          }
-        } catch (noteErr) {
-          errLog('  ⚠ 回款备注自动标注失败: ' + noteErr.message)
-        }
-      }
-    }
-    return true
-  } catch (importErr) {
-    // 源表脏数据（整列填成同一个值）是**跳过**，不是导入失败：
-    // 数据没写坏（保留上一份），不该把整轮同步标红（2026-12-03）
-    if (importErr.code === 'SOURCE_DIRTY') {
-      log('  ⚠ 已跳过 ' + tableSpec.outName + '（源表待修）：' + importErr.message)
-      return true
-    }
-    errLog('  ✖ 导入失败 ' + tableSpec.outName + ': ' + importErr.message)
-    return false
-  }
-}
-
 // ------------------------------------------------------------
 // 主循环
 // ------------------------------------------------------------
@@ -314,8 +218,12 @@ async function runSyncTick() {
   runLines = []
 
   let okAll = false
+  let shouldRetry = true
+  let results = []
   let message = ''
   try {
+    const withReports = reportsDue()
+    const specs = withReports ? syncSources : regularSources
     // 🔴 2026-11-19 内存闸门：可用内存极低时不启动 Python 拉数（保护性措施）。
     //   ⚠️ 说明：exit=3221225786 的真因**不是**内存不足（是进程被终止信号杀死），
     //   但这个闸门本身无害 —— 真的只剩几百 MB 时，拉数也容易出别的岔子。
@@ -324,57 +232,51 @@ async function runSyncTick() {
     if (freeMB < SYNC_MIN_FREE_MEM_MB) {
       message = `定时同步：系统可用内存仅 ${freeMB} MB（阈值 ${SYNC_MIN_FREE_MEM_MB} MB），本轮跳过抓取，等内存缓和后自动恢复`
       log(message)
-      return 'skipped'
-    }
-    const withReports = reportsDue()
-    const { ok } = await pull(withReports)
-    if (!ok) {
-      message = '定时同步：本轮抓取失败，跳过导入，等待下次周期重试'
-      log(message)
+      results = specs.map(({ key, label }) => ({ key, label, status: 'skipped', reason: '可用内存不足' }))
       return 'failed'
     }
-    // 没拉报表就只导主表：拿上一次的旧 xlsx 去全量替换没有任何意义，还白花时间
-    const specs = withReports ? TABLE_SPECS : CORE_SPECS
-    log('开始导入 ' + specs.length + ' 张表...')
-    let okCnt = 0
-    const importedTypes = new Set()
-    for (const spec of specs) {
-      const imported = await importFile(spec)
-      if (imported) {
-        okCnt++
-        importedTypes.add(spec.bizType)
+
+    results = await runSourceBatch({
+      pool, sources: specs, dir: EXPORT_DIR, pull: () => pull(withReports), log,
+    })
+    const updated = new Set(results.filter((row) => row.status === 'updated').map((row) => row.key))
+    const summary = summarizeResults(results)
+    okAll = summary.ok
+    shouldRetry = summary.retry
+
+    if (updated.has('billed_unpaid')) {
+      try {
+        const pi = await refreshPayInfo()
+        const an = await autoAnnotatePayments('billed_unpaid')
+        if (an.skipped) log('  · 回款备注自动标注跳过：' + (an.reason || pi.reason || ''))
+        else log(`  ✓ 回款备注自动标注：写 ${an.written} 条、保留人工 ${an.keptManual} 条`)
+      } catch (noteErr) {
+        errLog('  ⚠ 回款备注自动标注失败: ' + noteErr.message)
       }
     }
-    okAll = okCnt === specs.length
+    if (withReports && updated.has('customer_recon')) markReportsPulled()
 
-    // 🔴 降频的「时间戳」只能在报表**导入也成功**之后再记。
-    //   如果只按「拉取成功」记，一旦导入失败（文件被占用等偶发情况），
-    //   接下来 6 小时都会跳过报表，数据会一直是旧的。
-    if (withReports) {
-      const reportsOk = REPORT_SPECS.every((s) => importedTypes.has(s.bizType))
-      if (reportsOk) {
-        markReportsPulled()
-      } else {
-        log('报表未全部导入成功，本轮不记降频时间，下一轮会重新拉取')
+    if (updated.has('billed_unpaid') || updated.has('shipped_uninvoiced')) {
+      try {
+        const snap = await writeCustomerDailySnapshot(pool)
+        log(`  · 客户欠款日快照：${snap.snapshotDate}（${snap.rows} 个客户）`)
+      } catch (snapErr) {
+        errLog('  ⚠ 客户欠款日快照写入失败: ' + snapErr.message)
       }
     }
 
-    // 客户级日快照（当天重复写会覆盖 ⇒ 始终是最新状态）
-    // 有了它才能回答「今天跟昨天比，谁变了、变了多少」
-    try {
-      const snap = await writeCustomerDailySnapshot(pool)
-      log(`  · 客户欠款日快照：${snap.snapshotDate}（${snap.rows} 个客户）`)
-    } catch (snapErr) {
-      errLog('  ⚠ 客户欠款日快照写入失败: ' + snapErr.message)
-    }
-
-    message = `定时同步完成：成功导入 ${okCnt}/${specs.length} 张表` +
-      (withReports ? '' : `（开票/对账报表按 ${REPORTS_REFRESH_HOURS} 小时降频，本轮跳过）`)
+    message = '定时同步完成，' + summary.message +
+      (withReports ? '' : `（客户对账明细每 ${REPORTS_REFRESH_HOURS} 小时刷新）`)
     log(message)
   } catch (syncErr) {
     message = '定时同步异常：' + syncErr.message
     errLog(message)
   } finally {
+    if (results.length) {
+      const receipt = 'SYNC_RESULTS ' + JSON.stringify(results)
+      pushSyncLog(receipt)
+      runLines.push(receipt)
+    }
     await releaseSyncLock(lock.id, {
       ok: okAll,
       step: okAll ? 'done' : 'error',
@@ -383,7 +285,7 @@ async function runSyncTick() {
     })
     runLines = []
   }
-  return okAll ? 'ok' : 'failed'
+  return shouldRetry ? 'failed' : 'ok'
 }
 
 /**

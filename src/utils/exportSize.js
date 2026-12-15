@@ -73,6 +73,16 @@ export function exportPixelRatio(width, height, { preferred = EXPORT_PIXEL_RATIO
  * 代价是导出瞬间页面会有一次轻微跳动（可接受，导出本来就是个动作）。
  */
 export async function captureWithFullWidth(el, toPng, toPngOpts = {}, sizeOpts = {}) {
+  const restoreDark = document.documentElement.classList.contains('dark')
+  if (restoreDark) document.documentElement.classList.remove('dark')
+  try {
+    return await captureReport(el, toPng, toPngOpts, sizeOpts)
+  } finally {
+    if (restoreDark) document.documentElement.classList.add('dark')
+  }
+}
+
+async function captureReport(el, toPng, toPngOpts, sizeOpts) {
   if (!el) return null
   const { width, height } = exportSize(el, sizeOpts)
 

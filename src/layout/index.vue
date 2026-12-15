@@ -33,11 +33,19 @@
             <el-icon><Wallet /></el-icon>
             <template #title>客户欠款总览</template>
           </el-menu-item>
+          <el-menu-item index="/collections">
+            <el-icon><List /></el-icon>
+            <template #title>催款跟进</template>
+          </el-menu-item>
         </ElMenuItemGroup>
         <ElMenuItemGroup title="报表与追溯">
           <el-menu-item index="/home">
             <el-icon><DataAnalysis /></el-icon>
             <template #title>数据总览</template>
+          </el-menu-item>
+          <el-menu-item index="/briefing">
+            <el-icon><DataBoard /></el-icon>
+            <template #title>回款简报</template>
           </el-menu-item>
           <el-menu-item index="/trace">
             <el-icon><Search /></el-icon>
@@ -85,6 +93,10 @@
         </div>
 
         <div class="topbar-right">
+          <button class="theme-trigger" :title="dark ? '切换浅色模式' : '切换深色模式'"
+            :aria-label="dark ? '切换浅色模式' : '切换深色模式'" @click="toggleTheme">
+            <el-icon><Sunny v-if="dark" /><Moon v-else /></el-icon>
+          </button>
           <!-- 业务类型切换（仅在「未回款/未开票管理看板」下展示） -->
           <el-radio-group
             v-if="['/home', '/detail'].includes($route.path)"
@@ -141,7 +153,11 @@
       </el-header>
 
       <el-main class="content">
-        <router-view :key="biz.current" />
+        <router-view v-slot="{ Component }" :key="biz.current">
+          <transition name="page-entry">
+            <component :is="Component" />
+          </transition>
+        </router-view>
       </el-main>
     </el-container>
 
@@ -157,6 +173,7 @@ import { ref, computed, onMounted, watch, onUnmounted, nextTick } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { ElMenuItemGroup, ElMessage } from 'element-plus'
 import {
+  Sunny, Moon, List, DataBoard,
   DataAnalysis,
   Document,
   User,
@@ -236,6 +253,12 @@ const roleRank = (r) => ROLE_RANK[r] || 0
 const roleLabel = (r) => ROLE_LABEL[r] || ''
 
 const biz = useBizStore()
+const dark = ref(document.documentElement.classList.contains('dark'))
+function toggleTheme() {
+  dark.value = !dark.value
+  document.documentElement.classList.toggle('dark', dark.value)
+  try { localStorage.setItem('finance:theme', dark.value ? 'dark' : 'light') } catch { /* 存储被禁用 */ }
+}
 const router = useRouter()
 const route = useRoute()
 watch(() => route.path, closeMobileMenu)
@@ -420,6 +443,16 @@ watch(username, refreshSaved)
 .topbar-title { gap: 8px; }
 .breadcrumb { font-size: 15px; color: #243b49; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .topbar-right { gap: 10px; flex-shrink: 0; }
+.theme-trigger {
+  display: grid; place-items: center; width: 28px; height: 28px; padding: 0;
+  color: #42636d; border: 0; border-radius: 7px; background: transparent;
+  font-size: 16px; cursor: pointer;
+}
+.theme-trigger:hover { background: #e5f2f1; }
+@media (prefers-reduced-motion: no-preference) {
+  .page-entry-enter-active { transition: opacity 140ms ease-out; }
+  .page-entry-enter-from { opacity: .5; }
+}
 .user-trigger, .mobile-menu-btn, .mobile-close { border: 1px solid transparent; border-radius: 7px; background: transparent; color: inherit; cursor: pointer; }
 .user-trigger { gap: 6px; color: #355360; padding: 4px 6px; }
 .user-trigger:hover, .mobile-menu-btn:hover { background: #eaf2f4; }

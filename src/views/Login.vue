@@ -356,12 +356,23 @@ onBeforeUnmount(() => {
   if (pStop) pStop()
 })
 
+function loginDestination(username, role) {
+  const target = route.query.redirect
+  if (typeof target === 'string' && /^\/(?![/\\])/.test(target)) {
+    const resolved = router.resolve(target)
+    if (resolved.matched.length && !resolved.meta.public && !['/', '/homepage'].includes(resolved.path)) {
+      return resolved.fullPath
+    }
+  }
+  return accountLanding(username, role === 'member' ? '/my-performance' : '/')
+}
+
 onMounted(async () => {
   // 已登录则直接进入目标页，无需重复登录
   try {
     const me = await getMe()
     if (me.loggedIn) {
-      router.replace(accountLanding(me.username, route.query.redirect || '/'))
+      router.replace(loginDestination(me.username, me.role))
       return
     }
   } catch {
@@ -405,7 +416,7 @@ async function onSubmit() {
     if (!r.token) {
       // 后端未启用登录保护
       clearAuthToken()
-      router.replace(route.query.redirect || '/')
+      router.replace(loginDestination('', ''))
       return
     }
     setAuthToken(r.token)
@@ -416,10 +427,7 @@ async function onSubmit() {
     ElMessage.success(
       form.remember ? `登录成功，${REMEMBER_DAYS} 天内免登录` : '登录成功'
     )
-    // 成员账号直接进「我的业绩」，管理员进首页
-    const role = r.role || ''
-    const fallback = role === 'member' ? '/my-performance' : (route.query.redirect || '/')
-    router.replace(accountLanding(r.username || form.username.trim(), fallback))
+    router.replace(loginDestination(r.username || form.username.trim(), r.role))
   } catch (err) {
     const data = err?.response?.data
     const status = err?.response?.status
