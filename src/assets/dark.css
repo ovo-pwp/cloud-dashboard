@@ -1,0 +1,100 @@
+/* Keep page colors consistent with Element Plus's dark controls. */
+html.dark {
+  color-scheme: dark;
+  --desk: #0e1b23;
+  --sheet: #172832;
+  --raised: #213843;
+  --hairline: #34505a;
+  --copy: #e3eff2;
+  --subtle: #b2c8d1;
+  --positive: #7ddbc8;
+  --caution: #ffca80;
+  --bad: #ff9792;
+  --el-bg-color: var(--sheet);
+  --el-bg-color-page: var(--desk);
+  --el-bg-color-overlay: var(--sheet);
+  --el-border-color-lighter: var(--hairline);
+  --el-border-color: var(--hairline);
+  --el-text-color-primary: var(--copy);
+  --el-text-color-regular: var(--copy);
+  --el-text-color-secondary: var(--subtle);
+  --el-text-color-placeholder: #a6bbc6;
+  --el-fill-color-light: var(--raised);
+}
+html.dark body, html.dark #app, html.dark .workspace .content,
+html.dark .report-frame .container, html.dark .briefing:fullscreen {
+  color: var(--copy); background: var(--desk);
+}
+html.dark .workspace .topbar, html.dark .workspace .el-card,
+html.dark .content :is(.overview-strip, .performance-filters, .cards, .panel, .overview, .query-panel, .results-panel,
+  .technical-panel, .source-table, .widget, .entry, .results, .paper, .sync-panel, .followup-panel),
+html.dark .ledger .filters, html.dark .content > .container:not(.customer-debt),
+html.dark .finance-glass-dialog.el-dialog, html.dark .finance-glass-drawer.el-drawer,
+html.dark .finance-glass-popover.el-popper, html.dark .login-wrap .login-card, html.dark .login-wrap .form-panel {
+  background: var(--sheet); color: var(--copy); border-color: var(--hairline);
+}
+html.dark .ledger {
+  --ink: var(--copy); --muted: var(--subtle); --line: var(--hairline); --accent: var(--positive);
+}
+html.dark .ledger .filter-actions .el-button--primary { --el-button-bg-color: #146663; }
+html.dark .workspace :is(.main-title, .breadcrumb, .user-trigger, .theme-trigger, .panel-head, .card-title, .card-value,
+  .card-head h2, .stat-value, .widget-top, .movement-customer, .entry, .fb-text, .task-copy, .matrix, .trace-title, .log-title,
+  .grid td, .workbench-header h1, .overview-figures dd, .el-table__footer .cell, .trace-doc, .cust-filter .el-select__placeholder),
+html.dark :is(.finance-glass-dialog .el-dialog__title, .document, .form-title) { color: var(--copy); }
+html.dark .workspace :is(.muted, .caption, .data-date, .task-description, .context, .balance small, .stat-context,
+  .card-sub, .card-label, .head-sub, .card-hint, .source-info, .matrix .is-zero, .stat-value small, .stat-item dt,
+  .movement-dates, .movement-basis, .movement-total, .totals-bar, .mx-sub, .mx-zero, .fb-muted, .followup-caption,
+  .followup-header label, .query-field, .result-totals dt, .snapshot-list dt, .trace-sub, .trace-tip,
+  .sync-caption, .sync-result dt, .watcher-details dt, .technical-panel summary span, .briefing small, .paper header span,
+  .paper footer, .overview-figures dt, .overview-figures p, .overview-figures small, .doc-date),
+html.dark :is(.followup-note span, .preview-figures dt, .document dt, .document-head p, .document h3 span) { color: var(--subtle); }
+html.dark .workspace :is(.amount, .name-link, .totals-bar b, .totals-bar a, .doc-link, .stat-detail-link, .matrix-grand-total,
+  .movement-amount, .movement-total strong, .stat-primary .stat-value, .widget-link, .main-figure dd, .task-icon,
+  .order-number, .debt-balance .trace-link, .tone-recent, .orders-link, .summary-amount, .note-editable, .followup-link,
+  .balance, .figures dd, .is-down, .mx-down, .comparison .down) { color: var(--positive); }
+html.dark .content :is(.card-value.warning, .amount.warning, .stat-aging .stat-value, .risk-figure dd, .tone-stale,
+  .tone-partial, .quality-link, .tone-review, .sync-unavailable) { color: var(--caution) !important; }
+html.dark .content :is(.mx-up, .tone-missing, .tone-pending, .tone-overdue, .negative, .is-up, .comparison .up, .brief-error) {
+  color: var(--bad);
+}
+html.dark .content :is(.el-table, .ledger-table, .pay-detail, .order-table, .performance-table) {
+  --el-table-header-bg-color: var(--raised);
+  --el-table-header-text-color: var(--copy);
+  --el-table-row-hover-bg-color: #26454e;
+  --el-table-border-color: var(--hairline);
+  --el-table-bg-color: var(--sheet);
+  --el-table-tr-bg-color: var(--sheet);
+}
+html.dark .content :is(.matrix, .grid, .debt-table, .followup-table, .source-table, .paper) :is(td, th),
+html.dark .content :is(.debt-table, .matrix-wrap, .metric, .el-card__header, .stat-item, .figures div, .followup-scroll) {
+  border-color: var(--hairline);
+}
+html.dark .workspace :is(.debt-table th, .matrix thead th, .matrix tfoot tr > *, .grid thead th, .grid tfoot td,
+  .el-table th.el-table__cell, .el-table__footer-wrapper td, .source-table thead th, .paper th, .followup-table thead,
+  .delta-note, .comparison, .snapshot-list > div, .theme-trigger:hover, .task-icon, .widget-link, .sync-steps li,
+  .glass-controls .el-select__wrapper, .glass-controls .el-input__wrapper, .cust-filter .el-select__wrapper,
+  .trace-hint, .active-filters, .cross-col, .trace-sum, .doc-link:hover, .entry:hover, .empty-tip code),
+html.dark .document :is(.balance, .feedback) {
+  background: var(--raised) !important; color: var(--copy); border-color: var(--hairline);
+}
+html.dark .debt-table td.customer-col, html.dark .debt-table td.feedback-col,
+html.dark .matrix tbody th:first-child { background: var(--sheet); }
+html.dark .debt-table .debt-row:hover > td, html.dark .matrix tbody tr:hover > *,
+html.dark .ledger-table .ledger-selected > td.el-table__cell { background: #24434c; }
+html.dark .debt-table .debt-row td:hover { background: #32555e; }
+html.dark .workbench { background: none; color: var(--copy); }
+html.dark .workbench .glass-banner { background: linear-gradient(130deg, #203742, #174044); border-color: var(--hairline); }
+html.dark .workbench .entry::before { background: radial-gradient(ellipse at var(--highlight-x) var(--highlight-y), #32605c99, transparent 70%); }
+html.dark .glass-segments.el-radio-group { background: #203943; border-color: var(--hairline); }
+html.dark .glass-biz-surface { background: linear-gradient(150deg, #396465, #1b5154); }
+html.dark .glass-segments .el-radio-button .el-radio-button__inner { color: var(--subtle); }
+html.dark .glass-segments .el-radio-button.is-active .el-radio-button__inner { color: #fff; }
+html.dark .workspace :is(.dept-note:not(.is-bad, .is-backfill), .empty-sum-title, .empty-sum-tip, .note:not(.note-editable)),
+html.dark .document .balance span { color: var(--copy); }
+html.dark .workspace .dept-note:hover, html.dark .workspace .finance-glass-popover .el-select-dropdown__item.is-hovering,
+html.dark .finance-glass-popover .el-dropdown-menu__item:not(.is-disabled):hover,
+html.dark .finance-glass-popover .el-select-dropdown__item.is-hovering { background: var(--raised); }
+html.dark .finance-glass-popover .el-select-dropdown__item.is-selected { color: var(--positive); }
+html.dark .workspace .ledger .warn-row { --el-table-tr-bg-color: #42372d; }
+html.dark .workspace .grid .row-warn td { color: var(--caution); background: #443524; }
+html.dark .workspace .briefing select, html.dark .workspace .followup-header select { color: var(--copy); background: var(--raised); }
