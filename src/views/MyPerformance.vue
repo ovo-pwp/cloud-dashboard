@@ -752,11 +752,17 @@ async function onBizChange() {
   resetSelection()
   loading.value = true
   salespersonList.value = []
-  if (!await loadSalespersonList()) return
-  if (!salespersonList.value.some((person) => person.name === selectedSalesperson.value)) {
-    selectedSalesperson.value = ''
+  try {
+    if (!await loadSalespersonList()) return
+    if (!salespersonList.value.some((person) => person.name === selectedSalesperson.value)) {
+      selectedSalesperson.value = ''
+    }
+    return await loadData()
+  } catch {
+    // 公网 502 / 超时：请求重试完仍失败会把异常抛上来，必须收掉 loading，
+    // 否则整页一直转圈（2026-12-18 使用者截图「公网链路暂时中断」+ 转圈不结束）
+    loading.value = false
   }
-  return loadData()
 }
 
 function onCustomerChange() {
