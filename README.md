@@ -6,13 +6,27 @@
 
 这个版本包括 Web 前端、接口、数据库结构、同步脚本、测试和虚构示例数据。演示环境可以脱离 WPS 运行。生产凭据、真实客户、交易明细、备份及本机隧道配置由原维护者通过私有渠道另行交接。
 
+## 从 GitHub 直接修改
+
+[打开网页编辑器](https://github.dev/ovo-pwp/cloud-dashboard) · [本地开发和提交改动](CONTRIBUTING.md)
+
+在浏览器中登录 GitHub 即可打开网页编辑器。需要运行项目时，在本机执行
+
+```sh
+git clone --depth 1 https://github.com/ovo-pwp/cloud-dashboard.git
+cd cloud-dashboard
+git switch -c feature/my-change
+```
+
+用编辑器打开当前文件夹，按下方步骤运行演示。没有原仓库写权限也能修改本地代码，可通过[自己的 Fork 和合并请求](CONTRIBUTING.md#三把改动提交给维护者)交回修改。
+
 ## 第一次运行
 
-推荐 Node.js 24、npm 11 和 PostgreSQL 16。以下命令都在解压后的项目根目录运行。Windows 可将 `npm` 换成 `npm.cmd`。先选一种建库方式。
+推荐 Node.js 24、npm 11 和 PostgreSQL 16。以下命令都在克隆或解压后的项目根目录运行。Windows 可将 `npm` 换成 `npm.cmd`。先选一种建库方式。
 
 ### 方式一　Docker Compose 提供本地数据库
 
-先启动 Docker，确保 Compose 支持 `up --wait`。只需在全新环境执行一次初始化。
+先启动 Docker，确保 Compose 支持 `up --wait`。首次运行由脚本生成配置，不必提前复制 `.env.example`。已经初始化过的环境请跳到「再次启动」。
 
 ```sh
 npm ci
@@ -76,4 +90,4 @@ npm run verify
 
 ## 版本交接
 
-以 Git 标签 `handoff-2026.12.30` 标识本次交付。建议将该版本的源码 ZIP 发给接手人，避免在工作群传播包含本地数据、凭据或历史提交的完整工作目录。
+持续开发请跟踪 `master`。需要固定版本时可在[版本标签](https://github.com/ovo-pwp/cloud-dashboard/tags)中下载对应的源码包。

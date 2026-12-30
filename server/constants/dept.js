@@ -12,11 +12,7 @@ export const DEPT_ALIASES = {
   大客户部: '大项目部',
 }
 
-/** 标准战队集合（其它值都算异常，需要人工确认） */
-export const STD_DEPTS = new Set([
-  '大项目部', '销售一部', '销售二部', '销售三部',
-  '销售四部', '销售五部', '管理战队', '综合拓展战队',
-])
+export { STD_DEPTS } from './departmentOrder.js'
 
 /**
  * 归一化一个部门的显示值。
