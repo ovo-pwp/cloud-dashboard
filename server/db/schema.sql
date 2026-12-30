@@ -1,25 +1,4 @@
--- ============================================================
--- cloud-dashboard 回款/开票管理看板 数据库结构
--- PostgreSQL 16+
--- 数据来源（三张源表，由 kdocs_pull.py 从金山文档抓取到「应收看板-数据导出」）：
---   1.《(已开票未回款-每天)未回款.xlsx》→ 业务类型 billed_unpaid
---   2.《(已发货未开票-每天)未开票.xlsx》→ 业务类型 shipped_uninvoiced
---   3.《(客户未回款平台)未回款.xlsx》  → 独立表 customer_platform_unpaid
--- 前两张源表结构同构（13 列），共用 import_batch 与 receivable_detail，用 biz_type 区分；
--- 第三张为订单级明细，结构不同，独立建表。
---
--- 执行：npm run db:init
--- ⚠ 警告：本脚本会 DROP 并重建 import_batch / receivable_detail，其中的数据将被清空！
---          仅用于首次建表或结构变更；日常导入数据请用 `node sync.js --import`。
--- ============================================================
-
-DROP TABLE IF EXISTS receivable_detail CASCADE;
-DROP TABLE IF EXISTS import_batch      CASCADE;
--- 注：customer_platform_unpaid 使用 IF NOT EXISTS 建表，不清空（其数据无法从源文件快速重建的场景请先备份）
-
--- ------------------------------------------------------------
--- 导入批次：每次导入一份「业务类型 + 日期」的快照
--- ------------------------------------------------------------
+-- 新库结构。首次安装使用 npm run db:init，仅允许空库。
 CREATE TABLE import_batch (
   id            SERIAL PRIMARY KEY,
   biz_type      VARCHAR(30)  NOT NULL,        -- billed_unpaid / shipped_uninvoiced
@@ -72,6 +51,7 @@ CREATE TABLE receivable_detail (
   salesperson     VARCHAR(50)  NOT NULL,
 
   amount_total    NUMERIC(16,2) NOT NULL DEFAULT 0,
+  wps_amount      NUMERIC,                      -- 未开票原值，仅供汇总。旧快照和其他业务沿用 amount_total
   amount_over3m   NUMERIC(16,2) NOT NULL DEFAULT 0,
   amount_3m       NUMERIC(16,2) NOT NULL DEFAULT 0,
   amount_2m       NUMERIC(16,2) NOT NULL DEFAULT 0,

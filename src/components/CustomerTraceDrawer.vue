@@ -43,6 +43,7 @@
 import { computed, ref, shallowRef, watch } from 'vue'
 import { ElDrawer } from 'element-plus'
 import request from '@/api/request'
+import { useTraceQuery } from '@/composables/useTraceQuery'
 
 // Opening the drawer should not cause the parent ledger to patch every visible cell.
 const row = shallowRef(null)
@@ -50,11 +51,9 @@ const product = ref('')
 const issue = ref('')
 const open = ref(false)
 const selected = ref('contracts')
-// The response is replaced as a unit. No reactive proxies are needed for each invoice.
-const detail = shallowRef(null)
-const failed = ref(false)
-const loading = ref(false)
-let generation = 0
+const { result: detail, loading, failed, load: loadTrace, reset } = useTraceQuery((params, signal) =>
+  request.get('/customer-debt/trace', { params, signal })
+)
 
 function show(customerRow, tab, productLabel, warning) {
   row.value = customerRow
@@ -132,23 +131,13 @@ const discrepancy = computed(() => {
   return diffs.map(([key, field]) => columns.value.find(col => col.key === key).label + '与当前行相差 ' +
     numberFormat.format(Math.abs(sums.value[key] - cents(row.value[field])) / 100) + ' 元，请核对数据日期与归属。').join(' ')
 })
-async function load() {
-  const ticket = ++generation
-  detail.value = null
-  loading.value = true
-  failed.value = false
+function load() {
   const { customer_name: customer, dept, salesperson } = row.value
-  try {
-    const result = await request.get('/customer-debt/trace', { params: { customer, dept, salesperson: salesperson || '' } })
-    if (ticket === generation) detail.value = result
-  } catch {
-    if (ticket === generation) failed.value = true
-  } finally {
-    if (ticket === generation) loading.value = false
-  }
+  loadTrace({ customer, dept, salesperson: salesperson || '' })
 }
+
 watch(open, visible => {
-  if (!visible) generation++
+  if (!visible) reset()
 })
 </script>
 

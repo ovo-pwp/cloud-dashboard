@@ -1,25 +1,5 @@
 # -*- coding: utf-8 -*-
-"""
-从金山文档「2026年利润管控系统」多维表格（.dbt）抓取数据，
-生成与「多维表格 -> 导出 Excel」完全同结构的 xlsx，放到「应收看板-数据导出」，
-后续出图完全复用现有脚本（sync_watch.py / client_report.py），出图逻辑零改动。
-
-对应关系（云端表 -> 本地文件）：
-  已开票未回款-每天 (sheet 276)  ->  (已开票未回款-每天)未回款.xlsx
-  已发货未开票-每天 (sheet 277)  ->  (已发货未开票-每天)未开票.xlsx
-  客户未回款平台   (sheet 196)  ->  (客户未回款平台)未回款.xlsx
-
-用法：
-  python kdocs_pull.py              # 抓全部三张表
-  python kdocs_pull.py --check      # 只校验凭证是否有效
-  python kdocs_pull.py 未回款 未开票  # 只抓指定表
-
-凭证：
-  首次使用需把金山文档访问 Token 放到同目录 kdocs_token.txt（一行，纯 Token）。
-  获取方式：浏览器打开 https://www.kdocs.cn/latest -> 右上角【主菜单】图标（铃铛右侧的方块图标，
-            注意不是点头像）-> 选「龙虾专属入口」-> 点【仅复制 Token】。
-  Token 失效时本脚本会明确提示（错误码 400006）。
-"""
+"""从授权的 WPS 表读取数据。运行方式见 README 的同步章节。"""
 from copy import deepcopy
 import json
 import os
@@ -30,18 +10,24 @@ import time
 import urllib.error
 import urllib.request
 from datetime import datetime
+from decimal import Decimal
 
 import openpyxl
 from openpyxl.styles import Alignment, Font
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-DESKTOP = os.path.dirname(HERE)
-OUT_DIR = os.path.join(DESKTOP, "应收看板-数据导出")
-TOKEN_FILE = os.path.join(HERE, "kdocs_token.txt")
-LOG_FILE = os.path.join(HERE, "云端取数日志.log")
+PROJECT_ROOT = os.path.dirname(HERE)
+OUT_DIR = os.environ.get("EXPORT_DIR") or os.environ.get("IMPORT_WATCH_FOLDER") or os.path.join(PROJECT_ROOT, "data", "exports")
+TOKEN_FILE = os.environ.get("KDOCS_TOKEN_FILE") or os.path.join(PROJECT_ROOT, "config", "kdocs_token.txt")
+LOG_FILE = os.path.join(OUT_DIR, "sync.log")
+CONFIG_FILE = os.path.join(PROJECT_ROOT, "config", "business.local.json")
+SETTINGS = {}
+if os.path.exists(CONFIG_FILE):
+    with open(CONFIG_FILE, encoding="utf-8-sig") as config:
+        SETTINGS = json.load(config)
 
 MCP_URL = "https://mcp-center.wps.cn/skill_hub/mcp"
-FILE_ID = "EQAqLZ4s5rMQDk75Cipi1xYWKC9y4WG6L"      # 2026年利润管控系统.dbt
+FILE_ID = os.environ.get("KDOCS_FILE_ID", "").strip()
 SKILL_VERSION = "1.4.12"
 
 # ------------------------------------------------------------
@@ -64,14 +50,14 @@ _NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 # 本机单实例锁（避免同时跑两份抓取）
 LOCK_PORT = 51890
+UNINVOICED_RAW_COL = "WPS未开票原值"
 
 # 每张表：云端 sheet_id / 云端字段顺序(=导出列顺序) / 日期列名 / 数值列名 / 输出文件名 / sheet 名
 TABLES = {
     "未回款": {
         # 🔴 2026-10-12 使用者要求：数据源改**客户开票明细表 (26)**（以后更新都往新表取）
-        #    实测：`已开票未回款≠0` = 199 行 / 6,603,723.85，与旧线**分毫不差**
         #    新表没有账龄列 ⇒ 由 compute_aging() 按「月份差」自算（100% 复现）
-        "sheet_id": 26,
+        "sheet_id": int(SETTINGS.get("sheets", {}).get("invoice", 26)),
         "cols": ["开票方案编号", "开票日期", "分类", "挂账客户", "权限", "业务员",
                  "已开票未回款", "3个月以上未回款", "3个月未回款", "2个月未回款",
                  "1个月未回款", "当月未回款", "备注",
@@ -82,7 +68,6 @@ TABLES = {
                  # 2026-09-23 新增：云端表加的「地址」列，值是城市名（南宁市/崇左市…）
                  # 必须放**末尾**：importer.js 按列位置读取，插在中间会让后面全部错位
                  "地址",
-                 # 2026-10-19 新增「行系」列（工行/中行/建行/农信/邮储…）。
                  # ⚠️ 两条线的列序必须**完全对齐**：未回款 14 列、未开票 13 列，
                  #    importer.js 按列位置读（r[13]=地址、r[14]=行系），哪边少一列就整体错位。
                  #    本表(26)源里**没有「行系」字段** ⇒ 取到为空，作占位列；
@@ -102,7 +87,6 @@ TABLES = {
         # 🔴 2026-10-26 事故：这张表把「业务员」字段**又改回「客户经理」**了，
         #    而当时只给未开票表配了业务员别名、这张没配 ⇒ 整列取空
         #    ⇒ 看板「业务员」全显示「未指定」、部门全「未分类」，
-        #    连带财务口径过滤也失效（业务员为空，不含"财务"二字）⇒ 多算了 17 单 386 万。
         #    现在两条线**都配**业务员别名，哪个字段在就用哪个。
         "field_aliases": {"业务员": ["客户经理"], "部门": ["销售战队"], "地址": ["地址辅助", "地区"]},
         "sheet_name": "未回款",
@@ -113,32 +97,26 @@ TABLES = {
             "labels": ["三个月以上未回款", "三个月未回款", "两个月未回款", "一个月未回款", "当月未回款"],
             "cols": ["3个月以上未回款", "3个月未回款", "2个月未回款", "1个月未回款", "当月未回款"],
         },
-        # 视图口径：剔除「业务员 = 财务部」（13 条 / 90.40 万，不计入看板）
         # 规则来源：用户 2026-09-18 确认（其余 7 位业务员全要）
         # 视图口径：剔除财务口径的行（不计入看板）
         # 规则来源：用户 2026-09-18 确认「剔除财务部」；
         # 2026-10-24 使用者再次要求「不要财务部」——而源表里这个口径已改名为
-        # 「财务平台开票」（15 单 / 326.9 万），原来精确匹配「财务部」直接失效、静默放行。
         # 改成**包含「财务」的模糊匹配**，以后叫「财务XX」也能剔掉。
         "filter_exclude_contains": "业务员",
-        # 2026-11-04 使用者「先不统计」：夏嘉伟 —— 源表里他的「销售战队」是空的，
-        # 看板会落进「未分类」那一行（11-04 有 3,900 元），暂时不计入。
-        # 等他归队（或补上源表战队）后，把这里的名字去掉即可。
-        "exclude_keywords": ["财务", "夏嘉伟"],
+        "exclude_keywords": ["财务", *SETTINGS.get("invoiceExclude", [])],
     },
     "未开票": {
         # 🔴 2026-10-12 使用者要求：数据源改**客户对账明细表 (123)**
-        "sheet_id": 123,
+        "sheet_id": int(SETTINGS.get("sheets", {}).get("reconciliation", 123)),
         "cols": ["合同执行编号", "执行日期", "分类", "挂账客户", "权限", "业务员",
                  "已发货未开票", "3个月以上未开票", "3个月未开票", "2个月未开票",
                  "1个月未开票", "当月未开票", "备注",
                  # 2026-10-19 与未回款表列序对齐（importer.js 按列位置读）：
                  # 本表(123)源里**没有「地址」字段** ⇒ 空占位，保证 r[13]=地址、r[14]=行系 两边一致；
-                 # 「行系」本表源里**有**（工行/中行/建行/农信/邮储/其他金融行业-桂林银行/非金融行业-*）。
                  "地址",
                  "行系",
                  # 2026-10-24 第 16 列「部门」= 源表「销售战队」，与未回款表列序对齐
-                 "部门"],
+                 "部门", UNINVOICED_RAW_COL],
         "date_cols": ["执行日期"],
         "num_cols": ["已发货未开票", "3个月以上未开票", "3个月未开票", "2个月未开票",
                      "1个月未开票", "当月未开票"],
@@ -146,7 +124,6 @@ TABLES = {
         # 🔴 2026-10-24 口径（使用者当天两次确认，最终版）：
         #   · 「业务员」= 源表「业务员」字段。17:05 源表**新增**了这个字段
         #     （之前只有「客户经理」，所以上午一直取的是客户经理）；
-        #     实测 595 行入看板数据里「业务员」100% 有值，且与「客户经理」有 124 行不同
         #     （客户经理是交付/维护人，业务员才是销售）。
         #   · 所以：业务员**优先取「业务员」**，没有值才退回「客户经理」兜底。
         #   · 「部门」= 源表「销售战队」。
@@ -157,8 +134,6 @@ TABLES = {
         # ⚠️ 必须写成列表 —— 写成两个同名 key 时后者会覆盖前者。
         "filter_exclude_contains": [
             {"col": "业务员", "keywords": ["财务"]},
-            # 2026-11-04 使用者「先不统计」：夏嘉伟（战队为空 ⇒ 落进「未分类」行）
-            {"col": "业务员", "keywords": ["夏嘉伟"]},
             {"col": "备注*", "keywords": ["无效订单"]},
         ],
         "sheet_name": "未开票",
@@ -175,7 +150,7 @@ TABLES = {
         #       按方案 A 一律保留，所以必须用"包含"而非"等于"来匹配。
     },
     "客户平台": {
-        "sheet_id": 196,
+        "sheet_id": int(SETTINGS.get("sheets", {}).get("platform", 196)),
         "cols": ["下单平台", "订单日期", "公司名称", "客户订单号", "客户名称", "回款状态",
                  "商品名称", "发票状态", "开票点数", "数量", "采购金额", "收货人",
                  "采购单价", "销售单价", "销售金额", "销售金额合计", "导单销售金额", "自检",
@@ -198,7 +173,6 @@ TABLES = {
         #    这个列名在金山文档里被反复改过：备注 → 备注3 → 备注2 → 备注3，
         #    每改一次，按名字过滤就**静默失效**，304 行脏数据会被写回看板
         #    （当天因此反复出问题：16:45 用「备注2」过滤成功，18:22 列名变回「备注3」
-        #      ⇒ 自动同步又写入 304 行 ⇒ 看板从 191.65 万变回 307.58 万）。
         #    所以这里用通配：运行时找出所有「备注*」列，**任一非空即视为无效单剔除**；
         #    一个都找不到 → 告警且**不覆盖导出文件**（保住上一次的正确数据）。
         "filter_blank": "备注*",
@@ -211,10 +185,9 @@ TABLES = {
     #     · 不含「业务员 = 财务部」
     #     · **退票不剔除** —— 明确选择「不剔除」，按原始记录全额算；
     #       所以界面上必须保留「退票状态」列，让人能看出哪些是红冲的。
-    #     · 注：全表 98 条挂退票状态（488 万），「已重开」的新票与原票会各算一次。
     # ------------------------------------------------------------
     "客户开票": {
-        "sheet_id": 26,
+        "sheet_id": int(SETTINGS.get("sheets", {}).get("invoice", 26)),
         "cols": ["开票方案编号", "申请日期", "申请类型", "报账方式（渠道）", "报账公司",
                  "挂账客户", "业务员", "开票日期", "开票金额", "开票状态", "退票状态",
                  "发票类型", "回款日期", "回款金额", "已开票未回款", "货物名称",
@@ -232,13 +205,9 @@ TABLES = {
         # 视图口径：剔除财务口径的行（不计入看板）
         # 规则来源：用户 2026-09-18 确认「剔除财务部」；
         # 2026-10-24 使用者再次要求「不要财务部」——而源表里这个口径已改名为
-        # 「财务平台开票」（15 单 / 326.9 万），原来精确匹配「财务部」直接失效、静默放行。
         # 改成**包含「财务」的模糊匹配**，以后叫「财务XX」也能剔掉。
         "filter_exclude_contains": "业务员",
-        # 2026-11-04 使用者「先不统计」：夏嘉伟 —— 源表里他的「销售战队」是空的，
-        # 看板会落进「未分类」那一行（11-04 有 3,900 元），暂时不计入。
-        # 等他归队（或补上源表战队）后，把这里的名字去掉即可。
-        "exclude_keywords": ["财务", "夏嘉伟"],
+        "exclude_keywords": ["财务", *SETTINGS.get("invoiceExclude", [])],
     },
     # ------------------------------------------------------------
     # 客户对账明细表（2026-10-12 新增）
@@ -249,7 +218,9 @@ TABLES = {
     #      靠 CUSTOMER_LINK_FIELDS 里的「挂账客户」翻译（见 load_customer_map）。
     # ------------------------------------------------------------
     "客户对账": {
-        "sheet_id": 123,
+        "sheet_id": int(SETTINGS.get("sheets", {}).get("reconciliation", 123)),
+        # WPS 将产品线拆成大类和细分。看板按大类汇总，沿用原导出列名。
+        "field_aliases": {"产品线": ["产品线大类"]},
         "cols": ["合同执行编号", "执行日期", "项目执行名称", "挂账客户", "业务员",
                  "产品线", "下单状态", "实际出库金额", "线下对账金额", "平台对账金额",
                  "龙集采对账", "期初欠款", "已发货未开票", "开票勾选", "备注"],
@@ -261,13 +232,9 @@ TABLES = {
         # 视图口径：剔除财务口径的行（不计入看板）
         # 规则来源：用户 2026-09-18 确认「剔除财务部」；
         # 2026-10-24 使用者再次要求「不要财务部」——而源表里这个口径已改名为
-        # 「财务平台开票」（15 单 / 326.9 万），原来精确匹配「财务部」直接失效、静默放行。
         # 改成**包含「财务」的模糊匹配**，以后叫「财务XX」也能剔掉。
         "filter_exclude_contains": "业务员",
-        # 2026-11-04 使用者「先不统计」：夏嘉伟 —— 源表里他的「销售战队」是空的，
-        # 看板会落进「未分类」那一行（11-04 有 3,900 元），暂时不计入。
-        # 等他归队（或补上源表战队）后，把这里的名字去掉即可。
-        "exclude_keywords": ["财务", "夏嘉伟"],
+        "exclude_keywords": ["财务"],
     },
     # ⚠️ 2026-11-19 移除「客户欠款·按产品线拆分.xlsx」这条链路：
     #   那张是销售**手工维护**的表（金额是人工二次加工），
@@ -281,7 +248,7 @@ DATE_FMTS = ("%Y/%m/%d", "%Y-%m-%d", "%Y/%m/%d %H:%M:%S", "%Y-%m-%d %H:%M:%S",
 # 「挂账客户 / 权限」是 OneWayLink 关联列，云端只回关联记录的 **记录 id**（如 Klj / CSX），
 # 显示名在同文件的《客户基本信息表》里。抓完主表后按此表把 id 翻译回中文名。
 # 见 2026-09-20 排查：未回款/未开票的挂账客户曾是 CSn/CWK 这类编码。
-CUSTOMER_SHEET_ID = 28            # 客户基本信息表
+CUSTOMER_SHEET_ID = int(SETTINGS.get("sheets", {}).get("customers", 28))            # 客户基本信息表
 CUSTOMER_LINK_FIELDS = ("挂账客户", "权限")
 
 _log_fh = None
@@ -591,7 +558,6 @@ def compute_aging(recs, aging, base=None):
         f = r.setdefault("fields", {})
         d = _d(f.get(dc))
         raw = _cell_text(f.get(ac))
-        # 🔴 2026-11-26：源表金额列从「数字」变成了「带千分位的文本」（"27,775.12"），
         #    这里原来直接 float(raw)，遇到逗号就抛异常 → 金额按 0 处理 → 账龄全错。
         amt = to_num(raw) if raw and not raw.startswith("#") else 0.0
         if d is None:
@@ -606,18 +572,7 @@ def compute_aging(recs, aging, base=None):
 
 
 def apply_view_filter(recs, spec, tag=""):
-    """按视图口径过滤记录（对应手册导出前在列头上做的临时筛选）。
-
-    1) filter_blank 指定的列：只保留该列为空的行。
-       客户未回款平台表 -> 「备注3」为空（有值 = 无效单，共 34 条，不计入看板）。
-    2) filter_exclude 指定的列：剔除该列取值命中 exclude_values 的行。
-       已开票未回款-每天 -> 「业务员」!= 财务部（财务部 13 条/90.40万 不计入）。
-    3) filter_exclude_contains 指定的列：剔除该列「包含」任一关键词的行（模糊匹配）。
-       已发货未开票-每天 -> 「备注」含「无效订单」的行不计入看板。
-       用模糊匹配是因为该列还有「转移结算说明」「待回款」等其它备注，
-       这些是有效跟进中的单，不能一起剔掉。
-    规则 1/2 来自用户 2026-09-18 确认，规则 3 来自 2026-09-22 确认。
-    """
+    """按当前业务的正余额、空值和排除条件过滤。"""
     out = recs
 
     key = spec.get("filter_blank")
@@ -650,10 +605,7 @@ def apply_view_filter(recs, spec, tag=""):
             v2 = _cell_text((r.get("fields") or {}).get(nz_col))
             if not v2 or v2.startswith("#"):
                 return False
-            # 🔴 2026-11-26：金额列变成带千分位的文本（"27,775.12"）后，
             #    这里原来直接 float(v2)，逗号让它抛异常 → 整行被判成 0 被剔掉。
-            #    当天未回款从 6,294,592.05 掉到 19,555.66、未开票从 13,245,860.95
-            #    掉到 66,906.76，就是这一行造成的（只有 <1000 的小额没千分位才活下来）。
             return to_num(v2) > 0.005
         kept = [r for r in out if _nz(r)]
         log(f"    {tag} 只保留「{nz_col}」为正：{len(out)} -> {len(kept)} 条（剔除 {len(out)-len(kept)} 条）")
@@ -703,15 +655,15 @@ def apply_view_filter(recs, spec, tag=""):
 
 
 def fetch_view(mcp, key, shared):
-    """同一次同步内，未回款和客户开票使用相同的原始记录，分别做字段映射和过滤。"""
+    """只在本轮复用开票和对账原表，各视图独立做字段映射、过滤和账龄计算。"""
     spec = TABLES[key]
     sheet_id = spec["sheet_id"]
-    if key not in ("未回款", "客户开票") or shared is None:
+    if key not in ("未回款", "客户开票", "未开票", "客户对账") or shared is None:
         return fetch_records(mcp, sheet_id, spec["cols"], key)
     if sheet_id in shared:
-        records = shared.pop(sheet_id)
-        log(f"    {key} 复用本轮开票原表 {len(records)} 条记录")
-        return records
+        records = shared[sheet_id]
+        log(f"    {key} 复用本轮原表 {sheet_id} 的 {len(records)} 条记录")
+        return deepcopy(records)
     records = fetch_records(mcp, sheet_id, spec["cols"], key)
     # 后续清洗会原地修改嵌套字段，保留未加工的副本给另一个视图。
     shared[sheet_id] = deepcopy(records)
@@ -747,41 +699,53 @@ def fetch_records(mcp, sheet_id, cols, tag=""):
     return out
 
 
-# 权威兜底映射（2026-10-24 使用者提供的「销售区域划分」表：每个战队的负责人）。
-# 用途：sheet123 里没出现过的业务员（例如只做开票业务的李国俊），统计法映射不到，
-#      用这张表兜底。已统计出来的不覆盖（setdefault）。
-DEPT_FALLBACK = {
-    "大项目部": "大项目部",
-    "唐良超": "销售一部",
-    "雷小慧": "销售二部",
-    "吴青": "销售三部",
-    "吴雨霏": "销售三部",
-    "李国俊": "销售四部",
-    "刘晓欣": "销售五部",
-    "李总": "李总战队",
-    "项目组": "综合拓展战队",
-}
+def attach_uninvoiced_raw(mcp, records):
+    """只给筛选后的未开票记录补原值。核对完所有页，再写入额外的文本列。"""
+    selected = {str(r.get("id") or ""): r["fields"] for r in records}
+    if "" in selected or len(selected) != len(records):
+        raise ValueError("未开票记录 ID 缺失或重复")
+    args = dict(file_id=FILE_ID, sheet_id=TABLES["未开票"]["sheet_id"],
+                fields=["合同执行编号", "已发货未开票"], page_size=1000)
+    amounts, tokens = {}, set()
+    while True:
+        data = mcp.call("dbsheet.records_list", dict(args))["data"]
+        rows = data["records"]
+        if not isinstance(rows, list) or not rows:
+            raise ValueError("未开票原值分页异常")
+        for row in rows:
+            rid = str(row["id"])
+            if rid not in selected:
+                continue
+            if rid in amounts:
+                raise ValueError("未开票原值记录 ID 重复")
+            source = json.loads(row["fields"], parse_float=Decimal)
+            displayed = selected[rid]
+            contract = _cell_text(displayed.get("合同执行编号"))
+            if not contract or contract != _cell_text(source.get("合同执行编号")):
+                raise ValueError("两次读取的未开票合同执行编号不一致")
+            amount = Decimal(source["已发货未开票"])
+            shown = Decimal(str(to_num(displayed["已发货未开票"])))
+            # 两位显示值与原值最多差半分，兼容 WPS 公式在半分边界的浮点尾差。
+            if not amount.is_finite() or amount <= 0 or abs(amount - shown) > Decimal("0.0050000001"):
+                raise ValueError("两次读取的未开票金额不一致")
+            amounts[rid] = format(amount, "f")
+        token = data.get("page_token")
+        if not token:
+            break
+        if not isinstance(token, str) or token in tokens or len(tokens) >= 200:
+            raise ValueError("未开票原值分页令牌异常")
+        tokens.add(token)
+        args["page_token"] = token
+    if len(amounts) != len(selected):
+        raise ValueError(f"未开票原值缺少 {len(selected) - len(amounts)} 条记录")
+    for rid, fields in selected.items():
+        fields[UNINVOICED_RAW_COL] = amounts[rid]
 
 
-# 业务员别名（2026-10-24 使用者确认「综合拓展战队全部归李云云」）。
-# 源表里「深圳桂银权益平台」的 23 单（已开票 3 + 已发货 20）业务员填的是「李雅芳」，
-# 但实际归属是李云云 ⇒ 取数时就换掉，看板按李云云统计。
-# ⚠️ 只影响看板显示；源表原值不动（要查原始记录请回源表）。
-SALESMAN_ALIAS = {
-    "李雅芳": "李云云",
-    # 2026-12-03 使用者「系统上把吴青改成吴雨霏」：源表仍写吴青，看板统一显示吴雨霏。
-    # ⚠️ DEPT_FALLBACK 里两个名字都留着，别名先换名、再查部门，换名后也能查到战队。
-    "吴青": "吴雨霏",
-}
-
-# 客户名别名（2026-11-02 使用者「改成源表里面的样子」）。
-# 源表《客户基本信息表》里这行「挂账客户」写成「来宾农行网金王元恢」（中间漏了「部-」），
-# 而该行「归属部门」= 网金部 ⇒ 看板统一显示成 `来宾农行网金部-王元恢`，
-# 与其它客户（个金部-覃宇 / 信用卡-周梦佳）的「部门-姓名」格式一致。
-# 源表那边建议也改一下，否则每次取数都要靠这里兜。
-CUSTOMER_ALIAS = {
-    "来宾农行网金王元恢": "来宾农行网金部-王元恢",
-}
+# 与服务端共用本地业务配置。未配置时，尊重 WPS 字段。
+DEPT_FALLBACK = SETTINGS.get("departmentByManager", {})
+SALESMAN_ALIAS = SETTINGS.get("salesmanAlias", {})
+CUSTOMER_ALIAS = SETTINGS.get("customerAlias", {})
 
 
 def _xlsx_data_rows(path):
@@ -799,13 +763,27 @@ def _xlsx_data_rows(path):
 
 
 def sanity_check(recs, spec, tag=""):
-    """写出前的体检：业务员/部门空值率过高 = 源表字段名又变了，宁可不出数也不出错数。
+    """写出前检查业务员和对账产品线，避免字段改名造成整列丢失。
 
     返回 False 表示本次不允许覆盖导出文件（调用方会跳过 write_xlsx）。
     """
     n = len(recs)
     if not n:
         return True
+    if "产品线" in spec["cols"]:
+        outstanding = missing = 0
+        for rec in recs:
+            fields = rec.get("fields") or {}
+            if to_num(field_value(fields, spec, "已发货未开票")) <= 0:
+                continue
+            outstanding += 1
+            if not str(flat(field_value(fields, spec, "产品线")) or "").strip():
+                missing += 1
+        if missing:
+            log(f"    [告警] {tag} 有余额的合同中 {missing}/{outstanding} 条缺少产品线大类")
+            if missing == outstanding:
+                log(f"    [严重] {tag} 产品线全部缺失，保留上次导出，请核对 WPS 字段名")
+                return False
     empty_sp = sum(
         1 for r in recs
         if not (flat(field_value(r.get("fields") or {}, spec, "业务员")) or "").strip()
@@ -854,9 +832,7 @@ def dump_pay_info(recs, out_path=None):
             if not cur["payDate"] and pd:
                 cur["payDate"] = pd
 
-    target = out_path or os.path.join(
-        r"C:\Users\Administrator\Desktop\cloud-dashboard", "server", ".runtime", "pay-info.json"
-    )
+    target = out_path or os.path.join(PROJECT_ROOT, "server", ".runtime", "pay-info.json")
     os.makedirs(os.path.dirname(target), exist_ok=True)
     with open(target, "w", encoding="utf-8") as fp:
         json.dump(out, fp, ensure_ascii=False)
@@ -902,21 +878,15 @@ def apply_salesman_alias(recs, spec=None):
     return n
 
 
-def build_dept_map(mcp):
-    """业务员(人名) → 销售战队(部门)，取**多数派**。
-
-    背景（2026-10-24 使用者要求「回款也按部门」）：
-      「已开票未回款」取自客户开票明细表(sheet 26)，那张表 25 个字段里**没有「销售战队」**；
-      而客户对账明细表(sheet 123) 同时有「客户经理」(人名) 和「销售战队」(部门)。
-      所以用 123 里的对应关系，把 26 里的业务员换成人所在的战队。
-
-    ⚠️ 同一个人会跨多个战队（调岗 / 兼管，实测唐良超有 47 单在销售四部、20 单在大项目部），
-       这里按出现次数取多数派 —— **总额绝对不变，但少数单的部门归属是近似值**。
-       要 100% 准确，只能在源表 sheet 26 上加「销售战队」字段由业务人员填。
-    """
+def build_dept_map(mcp, shared=None):
+    """按业务员统计各部门出现次数，配置文件中的部门映射优先。"""
     cnt = {}
     try:
-        for r in fetch_records(mcp, 123, [], "部门映射"):
+        sheet_id = TABLES["客户对账"]["sheet_id"]
+        records = fetch_records(mcp, sheet_id, [], "部门映射")
+        if shared is not None and records:
+            shared[sheet_id] = records
+        for r in records:
             f = r.get("fields", {}) or {}
             # ⚠️ flat() 对空值返回 None（不是空串），必须 or '' 兜住
             name = (flat(f.get("客户经理")) or "").strip()
@@ -953,15 +923,7 @@ def field_value(fields, spec, name):
 
 
 def apply_dept_map(recs, dept_map, spec=None):
-    """给每条记录定「部门」（销售战队）。
-
-    2026-10-24 使用者给了「销售区域划分」表并要求「按照这个区分 / 数据按部门取」：
-      销售一部=唐良超、销售二部=雷小慧、销售三部=吴青、销售四部=李国俊、
-      销售五部=刘晓欣、李总战队=李总、综合拓展战队=项目组、大项目部=大项目部。
-    ⇒ **表里的人一律强制归到他的战队**，不再看每单源表填的是哪个战队
-      （源表里唐良超有 47 单挂在销售四部、20 单在大项目部，按表都要算销售一部）。
-    ⇒ 表外的人（李雅芳、蒋超、李云云、农立珍、陈久家、廖总等）仍按源表战队；源表没填才用统计映射补。
-    """
+    """优先使用已配置的负责人映射，再保留源表部门，缺失时取多数派。"""
     hit = 0
     for r in recs:
         f = r.get("fields")
@@ -1038,6 +1000,8 @@ def write_xlsx(records, spec, out_path, cmap=None):
 
 
 def load_token():
+    if os.environ.get("KDOCS_TOKEN"):
+        return os.environ["KDOCS_TOKEN"].strip()
     """读取凭证：跳过空行和以 # 开头的说明行，取第一行有效内容。"""
     if os.path.exists(TOKEN_FILE):
         try:
@@ -1077,6 +1041,9 @@ def main():
     log("\n" + "=" * 52)
     log("[云端取数] " + datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
 
+    if not FILE_ID:
+        log("请先配置 KDOCS_FILE_ID")
+        return 3
     token = load_token()
     if not token:
         log("[错误] 未找到凭证。请把金山文档 Token 写入：")
@@ -1114,11 +1081,11 @@ def main():
     # 未回款表(sheet26)没有「销售战队」字段 ⇒ 用 sheet123 的「人名→战队」映射补上
     # （2026-10-24 使用者要求两条线统一按部门统计）
     dept_map = {}
+    shared = {}
     # 两条线都要「业务员 → 战队」，因为部门口径统一按使用者的「销售区域划分」表（2026-10-24）
     if "未回款" in picked or "未开票" in picked:
-        dept_map = build_dept_map(mcp)
+        dept_map = build_dept_map(mcp, shared)
         log(f"    [部门映射] 载入 {len(dept_map)} 个人名→战队")
-    shared = {} if {"未回款", "客户开票"}.issubset(picked) else None
     for _idx, key in enumerate(picked):
         spec = TABLES[key]
         try:
@@ -1135,7 +1102,6 @@ def main():
                     log(f"    [警告] 回款信息导出失败（不影响取数）：{e}")
             # 回款线：业务员人名 → 战队（映射不到的原样保留，如「财务平台开票」）
             if key in ("未回款", "未开票") and dept_map:
-                # 先按别名换业务员（李雅芳→李云云），再按部门映射
                 n_alias = apply_salesman_alias(recs, spec)
                 if n_alias:
                     log(f"    [业务员别名] 换名 {n_alias} 条")
@@ -1169,6 +1135,8 @@ def main():
             if not sanity_check(recs, spec, key):
                 fail.append(key)
                 continue
+            if key == "未开票":
+                attach_uninvoiced_raw(mcp, recs)
             path = write_xlsx(recs, spec, os.path.join(OUT_DIR, spec["out_name"]), cmap)
             log(f"    [已更新] {os.path.basename(path)}  ({len(recs)} 行)")
             ok.append(key)

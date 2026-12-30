@@ -38,7 +38,7 @@
       <template #header>
         <div class="card-head">
           <h2>登录记录</h2>
-          
+
           <div class="head-right">
             <el-tag type="danger" effect="plain">累计失败 {{ logStats.failTotal }}</el-tag>
             <el-tag type="info" effect="plain">今日成功 {{ logStats.okToday }}</el-tag>

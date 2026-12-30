@@ -1,18 +1,4 @@
-/**
- * 构建前检查：源码里用到的 Element Plus 组件，是否都已登记到白名单。
- *
- * 背景：2026-10-10 起 Element Plus 改成「白名单按需注册」（主包 954KB→550KB）。
- * 代价是：**新写一个 <el-xxx> 但忘了登记，Vue 不会报错** ——
- * 它会静默渲染成未知元素，页面只是「没样式 / 没功能」，极难发现。
- *
- * 这个脚本把「静默失败」变成「构建失败」：
- *   · 扫描 src 下所有 .vue/.js 里的 <el-xxx> 标签
- *   · 转成组件名（el-table-column → ElTableColumn）
- *   · 逐个确认它「在 src/main.js 的白名单里」或「在该文件自己 import 了」
- *   · 有遗漏就打印清单并非零退出 —— 于是 npm run build / 发版.bat 会直接失败
- *
- * 通过 package.json 的 "prebuild" 自动执行，也可手动跑：npm run check:ep
- */
+
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'

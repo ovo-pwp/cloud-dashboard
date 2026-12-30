@@ -44,8 +44,7 @@ function checkDeps() {
 async function checkEnv() {
   const envPath = path.join(__dirname, '.env')
   if (!existsSync(envPath)) {
-    warn('.env 不存在，将使用默认连接串 postgresql://postgres:postgres@localhost:5432/cloud_dashboard')
-    return true
+    if (!process.env.DATABASE_URL) throw new Error('请先生成 .env 并配置 DATABASE_URL')
   }
   ok('.env 已配置')
   return true
@@ -87,7 +86,7 @@ async function checkDb() {
       info('  Start-Service -Name "postgresql-x64-16"')
       info('或检查 .env 里的 DATABASE_URL 是否正确')
     } else if (code === '3D000') {
-      bad('数据库 cloud_dashboard 不存在，请先执行：npm run db:init')
+      bad('数据库不存在，请先创建独立空库，再执行 npm run db:init')
     } else if (code === '42P01') {
       bad('数据表不存在，请先执行：npm run db:init')
     } else {

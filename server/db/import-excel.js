@@ -9,10 +9,10 @@ import { Pool } from 'pg'
 import { importExcel, BIZ_TYPES } from '../services/importer.js'
 import { todayDate } from '../utils/date.js'
 
+if (!process.env.DATABASE_URL) throw new Error('请先配置 DATABASE_URL')
 const pool = new Pool({
   connectionString:
-    process.env.DATABASE_URL ||
-    'postgresql://postgres:postgres@localhost:5432/cloud_dashboard',
+    process.env.DATABASE_URL,
 })
 
 async function main() {

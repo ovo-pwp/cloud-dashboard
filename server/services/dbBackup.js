@@ -32,7 +32,7 @@ const ROOT = path.resolve(__dirname, '../..')
 const BACKUP_DIR = process.env.DB_BACKUP_DIR || path.join(ROOT, 'backups')
 const KEEP = Math.max(1, Number(process.env.DB_BACKUP_KEEP) || 14)
 const PG_DUMP =
-  process.env.PG_DUMP_PATH || 'C:/Program Files/PostgreSQL/16/bin/pg_dump.exe'
+  process.env.PG_DUMP_PATH || 'pg_dump'
 
 /** 本地日期串 YYYY-MM-DD（不用 toISOString —— 东八区会退一天） */
 export function dayStamp(d = new Date()) {
@@ -41,7 +41,6 @@ export function dayStamp(d = new Date()) {
 }
 
 function parseDbUrl(url) {
-  // postgresql://user:pass@host:port/dbname
   const m = String(url).match(/^postgres(?:ql)?:\/\/([^:]+):([^@]*)@([^:/]+):?(\d+)?\/(.+?)(\?.*)?$/)
   if (!m) return null
   return { user: m[1], password: m[2], host: m[3], port: m[4] || '5432', database: m[5] }

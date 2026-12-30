@@ -1,0 +1,17 @@
+{
+  "sheets": {
+    "invoice": 26,
+    "reconciliation": 123,
+    "platform": 196,
+    "customers": 28
+  },
+  "departmentByManager": {
+    "演示销售甲": "销售一部",
+    "演示销售乙": "销售二部"
+  },
+  "salesmanAlias": {
+    "演示旧名": "演示销售甲"
+  },
+  "customerAlias": {},
+  "invoiceExclude": []
+}

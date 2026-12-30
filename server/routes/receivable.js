@@ -372,6 +372,22 @@ async function getPrevBatch(bizType, latestSnapshotDate) {
   return rows[0] || null
 }
 
+// WPS 的未开票公式可能含有分以下的小数。合计先按原值累加，历史快照仍用明细金额。
+// 未开票由取数脚本按月归入唯一账龄档，只有该档等于整单金额时才使用原值。
+function balanceSum(column = 'amount_total') {
+  if (column === 'amount_total') return 'SUM(COALESCE(wps_amount, amount_total))'
+  return `SUM(CASE WHEN ${column} = amount_total AND amount_total <> 0
+                   THEN COALESCE(wps_amount, ${column}) ELSE ${column} END)`
+}
+
+const balanceTotals = `
+  ROUND(COALESCE(${balanceSum()}, 0), 2) AS total,
+  ROUND(COALESCE(${balanceSum('amount_over3m')}, 0), 2) AS over3m,
+  ROUND(COALESCE(${balanceSum('amount_3m')}, 0), 2) AS m3,
+  ROUND(COALESCE(${balanceSum('amount_2m')}, 0), 2) AS m2,
+  ROUND(COALESCE(${balanceSum('amount_1m')}, 0), 2) AS m1,
+  ROUND(COALESCE(${balanceSum('amount_current')}, 0), 2) AS current_month`
+
 /**
  * 「总额 / 3个月以上 / 单据数 / 涉及业务员」四个指标的聚合 SQL。
  * 抽出来是因为 /summary 要对「最新批」和「上一个批」各跑一遍 ——
@@ -385,12 +401,8 @@ function summaryAggSql() {
       COUNT(DISTINCT salesperson)              AS salesperson_count,
       -- 2026-12-03 使用者「这里改成7个」：卡片展示「涉及部门」，与矩阵按部门汇总同口径
       COUNT(DISTINCT department)               AS dept_count,
-      COALESCE(SUM(amount_total), 0)           AS total,
-      COALESCE(SUM(amount_over3m), 0)          AS over3m,
-      COALESCE(SUM(amount_3m), 0)              AS m3,
-      COALESCE(SUM(amount_2m), 0)              AS m2,
-      COALESCE(SUM(amount_1m), 0)              AS m1,
-      COALESCE(SUM(amount_current), 0)         AS current_month,
+      ${balanceTotals},
+      COALESCE(SUM(amount_total), 0)           AS line_total,
       COUNT(*) FILTER (WHERE data_warning IS NOT NULL) AS warn_count,
       -- 2026-11-03：data_warning 有两种含义（账龄分档≠总额 / 源表日期无效），
       -- 之前前端只按 warnCount 显示「账龄分档与总额不符」，会把「日期无效」也说成分档不符 ⇒ 文案误导。
@@ -499,7 +511,7 @@ router.get('/summary', async (req, res, next) => {
     if (salesperson) {
       const rk = await query(
         `WITH agg AS (
-           SELECT salesperson, SUM(amount_total) AS total
+           SELECT salesperson, ROUND(${balanceSum()}, 2) AS total
              FROM receivable_detail
             WHERE batch_id = $1
               AND COALESCE(TRIM(salesperson), '') <> ''
@@ -569,6 +581,7 @@ router.get('/summary', async (req, res, next) => {
       salespersonCount: r.salesperson_count,
       deptCount: Number(r.dept_count || 0),
       total: r.total,
+      roundingDifference: Math.round((r.total - r.line_total) * 100) / 100,
       over3m: r.over3m,
       m3: r.m3,
       m2: r.m2,
@@ -604,12 +617,12 @@ router.get('/aging-by-salesperson', async (req, res, next) => {
          salesperson,
          department,
          COUNT(*)::int                  AS "docCount",
-         SUM(amount_over3m)::float8     AS "over3m",
-         SUM(amount_3m)::float8         AS "m3",
-         SUM(amount_2m)::float8         AS "m2",
-         SUM(amount_1m)::float8         AS "m1",
-         SUM(amount_current)::float8    AS "currentMonth",
-         SUM(amount_total)::float8      AS "total"
+         ${balanceSum('amount_over3m')}::float8  AS "over3m",
+         ${balanceSum('amount_3m')}::float8      AS "m3",
+         ${balanceSum('amount_2m')}::float8      AS "m2",
+         ${balanceSum('amount_1m')}::float8      AS "m1",
+         ${balanceSum('amount_current')}::float8 AS "currentMonth",
+         ${balanceSum()}::float8                 AS "total"
        FROM receivable_detail
       WHERE batch_id = $1
       GROUP BY salesperson, department
@@ -617,7 +630,7 @@ router.get('/aging-by-salesperson', async (req, res, next) => {
       [batch.id]
     )
 
-    const total = rows.reduce((s, r) => s + r.total, 0)
+    const total = Number(batch.total_amount)
     res.json({ records: rows, total, bizType, snapshotDate: batch.snapshot_date })
   } catch (err) {
     next(err)
@@ -637,14 +650,14 @@ router.get('/aging-summary', async (req, res, next) => {
       `SELECT
          COALESCE(aging_category, '未分类') AS "category",
          COUNT(*)::int                      AS "docCount",
-         SUM(amount_total)::float8          AS "total"
+         ROUND(${balanceSum()}, 2)::float8  AS "total"
        FROM receivable_detail
       WHERE batch_id = $1
       GROUP BY COALESCE(aging_category, '未分类')
       ORDER BY "total" DESC`,
       [batch.id]
     )
-    const total = rows.reduce((s, r) => s + r.total, 0)
+    const total = Number(batch.total_amount)
 
     // ---- 上期同口径（2026-10-12 新增，给「账龄结构」每档加「较上期」）----
     // 口径与 /summary 的卡片环比**完全一致**：同一个 getPrevBatch（上一个可用批次，
@@ -655,7 +668,7 @@ router.get('/aging-summary', async (req, res, next) => {
     if (prevBatch) {
       const prevRows = (await query(
         `SELECT COALESCE(aging_category, '未分类') AS category,
-                SUM(amount_total)::float8 AS total
+                ROUND(${balanceSum()}, 2)::float8 AS total
            FROM receivable_detail
           WHERE batch_id = $1
           GROUP BY COALESCE(aging_category, '未分类')`,
@@ -855,13 +868,7 @@ router.get('/detail', async (req, res, next) => {
     const orderBy = detailOrderBy(req.query.sortBy, req.query.sortOrder)
 
     const countRes = await query(
-      `SELECT COUNT(*)           AS cnt,
-              COALESCE(SUM(d.amount_total),  0) AS total,
-              COALESCE(SUM(d.amount_over3m), 0) AS over3m,
-              COALESCE(SUM(d.amount_3m),     0) AS m3,
-              COALESCE(SUM(d.amount_2m),     0) AS m2,
-              COALESCE(SUM(d.amount_1m),     0) AS m1,
-              COALESCE(SUM(d.amount_current),0) AS current_month
+      `SELECT COUNT(*) AS cnt, ${balanceTotals}
          FROM receivable_detail d WHERE ${where}`,
       params
     )
@@ -1026,12 +1033,17 @@ router.get('/ledger-note', async (req, res, next) => {
   try {
     const bizType = resolveBizType(req)
     const { rows } = await query(
-      'SELECT card_key, department, customer, note FROM ledger_note WHERE biz_type = $1 AND note IS NOT NULL',
+      'SELECT card_key, department, customer, note, source FROM ledger_note WHERE biz_type = $1 AND note IS NOT NULL',
       [bizType]
     )
     const notes = {}
-    for (const r of rows) notes[`${r.card_key}|${r.department}|${r.customer}`] = r.note
-    res.json({ bizType, notes })
+    const sources = {}
+    for (const r of rows) {
+      const key = `${r.card_key}|${r.department}|${r.customer}`
+      notes[key] = r.note
+      sources[key] = r.source
+    }
+    res.json({ bizType, notes, sources })
   } catch (err) {
     next(err)
   }
@@ -1275,8 +1287,8 @@ router.get('/by-customer', async (req, res, next) => {
       `SELECT
          customer_name                    AS "customer",
          COUNT(*)::int                    AS "docCount",
-         SUM(amount_total)::float8        AS "total",
-         SUM(amount_over3m)::float8       AS "over3m",
+         ROUND(${balanceSum()}, 2)::float8                AS "total",
+         ROUND(${balanceSum('amount_over3m')}, 2)::float8 AS "over3m",
          string_agg(DISTINCT salesperson, '、') AS "salespersons"
        FROM receivable_detail
       WHERE batch_id = $1
@@ -1284,7 +1296,7 @@ router.get('/by-customer', async (req, res, next) => {
       ORDER BY "total" DESC`,
       [batch.id]
     )
-    const total = rows.reduce((s, r) => s + r.total, 0)
+    const total = Number(batch.total_amount)
     res.json({ records: rows, total, bizType })
   } catch (err) {
     next(err)
@@ -1367,7 +1379,6 @@ router.get('/filters', async (req, res, next) => {
 //      匹配键 = doc_no | customer_name | doc_date（实测在批次内唯一）。
 //      恒等式：推定新增 − 推定回款 = 余额差（实测 5 组相邻批次全部为 0）。
 //
-//   ⚠️ 固有风险：「源表人工改数」会被算成回款。例如某单金额从 1 万改成 8 千（纠错），
 //      这里会记成「回款 2 千」。目前实测噪声为 0，但无法根除 —— 用的时候要心里有数。
 //   ⚠️ 「本批较上批」≠「今日」：同步不是每天都有（国庆断档），一天也可能跑多批
 //      （同类型同日覆盖，只留最后一批）。所以返回值带 prevSnapshotDate，
@@ -1427,8 +1438,6 @@ router.get('/trend', async (req, res, next) => {
     //
     // 2026-10-13 使用者要求：「每日趋势换成按 1个月以上 统计，不要当月的，因为单月的只有上升到趋势」。
     // 原因（实测）：当月档在月内只进不出、逐日堆高，把总额的趋势盖住了 ——
-    //   未回款总额 10-08 5,738,243 → 10-09 6,082,993 → 10-10 6,603,724（一路被当月顶上）
-    //   而同期「1个月以上」5,733,162 → 5,592,832 → 5,566,455（才是真在降）
     // 所以趋势的**对比基准改成 1个月以上**，`flow`（回款/已开票）**保持全量口径不动**
     // （那是单据层面的进出，与账龄档无关 —— 使用者 10-13 定的）。
     const over1mByBatch = new Map(
@@ -1475,6 +1484,15 @@ router.get('/trend', async (req, res, next) => {
       }
     }
 
+    // 回款只按 WPS 实际回款日汇总；保留 flow 描述原来的余额减少量。
+    let receipts = null
+    if (groups.has('billed_unpaid') && (await query("SELECT to_regclass('customer_invoice') IS NOT NULL AS ok")).rows[0].ok) {
+      const { rows } = await query(`
+        SELECT to_char(pay_date, 'YYYY-MM-DD') AS day, SUM(pay_amount)::float8 AS amount
+          FROM customer_invoice WHERE pay_date IS NOT NULL GROUP BY pay_date`)
+      if (rows.length) receipts = new Map(rows.map(r => [r.day, r.amount]))
+    }
+
     // 透视：一个快照日期一行
     const byDate = new Map()
     for (const b of batches) {
@@ -1485,7 +1503,8 @@ router.get('/trend', async (req, res, next) => {
         /** 「1个月以上」小计（不含当月）—— 2026-10-13 起趋势页显示与对比都用它 */
         over1m: round2(over1mByBatch.get(b.id) || 0),
         rowCount: b.rowCount,
-        flow: s.flow, // 回款 / 已开票（推算值，全量口径；第一个批次没有上一批 → null）
+        flow: s.flow,
+        paidAmount: b.bizType === 'billed_unpaid' && receipts ? receipts.get(b.snapshotDate) ?? 0 : null,
         delta: s.delta,
         deltaPct: s.deltaPct,
         prevSnapshotDate: s.prevSnapshotDate,
@@ -1549,43 +1568,11 @@ async function getCpuLatestSnapshot() {
 //     sales_amount       销售金额     = 销售单价 × 数量     （如 259 × 20 = 5,180）
 //     sales_amount_total 销售金额合计 = 导单销售金额        （如 20,170，通常大 3 倍）
 //   看板原先用的是 sales_amount_total，而使用者给的对标报表（客户未回款平台金额合计
-//   190.96 万）用的是 sales_amount。两者同一天同为 235 单，差 3 倍（574.78 万 vs 190.96 万）。
 //   使用者 2026-09-28 明确选择「改用 sales_amount（同参考图）」，故统一到这里。
 //   全部客户平台相关的 SQL 金额列都引用这个常量，避免漏改造成同一页两套口径。
 const CPU_AMOUNT_COL = 'sales_amount'
 
-/**
- * 上一期快照：用于头部「较上期 ↓ xx万」。
- *
- * 背景（2026-09-28 查明）：源表《客户未回款》按周出数，但同步每天跑，
- * 所以库里会有「同一批数据被连续抓几天、金额完全相同」的快照，也会偶尔出现
- * **口径跑偏的异常批次**。当时的实际情况：
- *   09-20 周日  261.24万 / 238 行   最早订单 2026-01-07
- *   09-21 周一  261.24万 / 238 行   （与 09-20 完全相同 = 同一批）
- *   09-22 周二  261.24万 / 238 行
- *   09-23 周三  283.34万 / 273 行   最早订单 **2024-12-26**  ← 异常批
- *   09-24 周四  190.96万 / 235 行   最早订单 2026-01-07   ← 本期
- *
- * 09-23 唯独把 2024 年的陈年订单也带了进来（比其他批次早一年多），
- * 明显是源表视图口径跑偏，不是正式期次。对标报表的「上期 261.24 万」（源表标 9月18日）
- * 也印证了这一点 —— 它跳过了 09-23。使用者 2026-09-28 确认按此处理。
- *
- * 判定规则（2026-09-29 修正，v2）：
- *   **一批数据里出现了「订单日期早于基准年」的行，即视为异常批，跳过。**
- *   基准年 = **全库最新批**里最小订单日期的年份（不是每批自己的年份！）。
- *
- * 为什么改（两次修正）：
- *   v0「最早订单比本期早 180 天以上」—— 2026-09-29 实测全库批次 gap 都是 255~635 天，
- *      **全部 > 180**，规则完全失效，只是靠 fallback 兜底才看起来能用。
- *   v1「用每批自己的最早订单年份」—— 错。09-23 那批最早订单是 2024-12-27，
- *      年份界随之退到 2024-01-01，于是它自己的跨年行数算成 0，反而没被抓出来。
- *   v2（当前）「统一用最新批的年份当基准」—— 实测精准命中：
- *      09-20/09-21/09-22/09-24/09-28  跨年行 = 0
- *      09-23                          跨年行 = 4（订单日期 2024-12-27）← 唯一被判异常的批
- *
- * 用「年份」而不是「天数」：源表按自然年出数，跨年订单一出现就说明视图口径跑偏；
- * 且基准年取自最新批，不会随被比较的批次漂移。
- */
+
 async function getCpuPrevSnapshot(current) {
   const { rows } = await query(
     `WITH base_year AS (
@@ -2225,7 +2212,6 @@ router.get('/sync/runs', requireRole(ROLE_ADMIN), async (req, res, next) => {
 // GET /api/priority/actions  待处理优先级清单（只读，独立新接口）
 //
 // 目的：现有页面能回答「欠多少 / 压多久 / 谁的事」，但回答不了
-// 「我今天先打哪个电话」。一笔 155 万和一笔 300 元的单在明细表里是平等的两行。
 // 这里把「金额 × 账龄」合成一个可直接排序的风险分，输出可执行的 TOP 清单。
 //
 // 设计取舍：
@@ -2305,7 +2291,6 @@ router.get('/priority/actions', async (req, res, next) => {
       params
     )
 
-    // 阈值：可配置，默认 1 万以下视为「小额长尾」（催收成本可能高于欠款本身）
     const smallThreshold = Number(req.query.smallThreshold) || 10000
     const limit = Math.min(Math.max(Number(req.query.limit) || 20, 1), 200)
 
@@ -2379,11 +2364,10 @@ router.get('/priority/actions', async (req, res, next) => {
 //   为什么需要它：
 //     明细页的搜索框只查**最新批**（`batch_id = 当前批`），
 //     而「查一笔账」要查的往往正是**已经从源表消失**的单（结清 / 删单 / 改数 / 挪到另一条线）。
-//     实测：`2026-550` 已消失 ⇒ 明细页两条线都搜不到（0 条），当时只能连数据库查。
 //
 //   行为：
 //     · 两条业务线**都查**（使用者一般不知道单子在哪个线）
-//     · 先精确匹配 doc_no；精确无结果再返回模糊候选（最多 20 个，点一下就查）
+//     · 先精确匹配 doc_no；精确无结果再返回模糊候选（最近 50 个，点一下就查）
 //     · 精确命中时，把该单在**全部历史批次**里的快照按日期连成时间线，
 //       并标出「第一次出现 / 最后一次出现 / 当前最新批还在不在」
 //   权限：只读，登录即可（与明细页同级）。
@@ -2403,86 +2387,95 @@ router.get('/trace', async (req, res, next) => {
     if (!raw) return res.status(400).json({ error: '请输入客户名称或单据编号' })
     if (raw.length > 60) return res.status(400).json({ error: '查询内容过长（最多 60 字）' })
 
-    // 各业务线的当前最新批：用来判断「这单现在还在不在最新批里」
-    const latest = {}
-    for (const r of (await query(
-      `SELECT biz_type, id, to_char(snapshot_date,'YYYY-MM-DD') AS d,
-              ROW_NUMBER() OVER (PARTITION BY biz_type ORDER BY snapshot_date DESC, id DESC) AS rn
-         FROM import_batch`
-    )).rows) {
-      if (Number(r.rn) === 1) latest[r.biz_type] = { id: r.id, date: r.d }
-    }
+    // 最新批次、精确查询和候选读取同一快照，避免同步切换批次时混用数据。
+    const { latest, rows, matches } = await withCollectionSnapshot(async (client) => {
+      const { rows: batches } = await client.query(
+        `SELECT DISTINCT ON (biz_type) biz_type, id, to_char(snapshot_date,'YYYY-MM-DD') AS date
+           FROM import_batch
+          ORDER BY biz_type, snapshot_date DESC, id DESC`
+      )
+      const latest = Object.fromEntries(batches.map(b => [b.biz_type, { id: b.id, date: b.date }]))
 
-    const { rows } = await query(
-      `SELECT d.biz_type,
-              d.doc_no,
-              b.snapshot_date::text            AS snapshot_date,
-              b.id                             AS batch_id,
-              MAX(d.customer_name)             AS customer_name,
-              MAX(d.salesperson)               AS salesperson,
-              MAX(d.aging_category)            AS aging_category,
-              MAX(d.city)                      AS city,
-              MAX(d.doc_date)::text            AS doc_date,
-              SUM(d.amount_total)::float8      AS amount,
-              SUM(d.amount_over3m)::float8     AS over3m,
-              SUM(d.amount_3m)::float8         AS m3,
-              SUM(d.amount_2m)::float8         AS m2,
-              SUM(d.amount_1m)::float8         AS m1,
-              SUM(d.amount_current)::float8    AS cur,
-              COUNT(*)::int                    AS dup_rows
-         FROM receivable_detail d
-         JOIN import_batch b ON b.id = d.batch_id
-        WHERE (d.doc_no ILIKE $1 ESCAPE '\\' OR d.customer_name ILIKE $1 ESCAPE '\\')
-        GROUP BY d.biz_type, d.doc_no, b.snapshot_date, b.id
-        ORDER BY d.biz_type, b.snapshot_date, b.id
-        LIMIT 2000`,
-      [`%${escapeLike(raw)}%`]
-    )
+      // 数字等不区分大小写的单号可直接使用 doc_no 索引。精确命中保留全部批次。
+      const condition = raw.toLowerCase() === raw.toUpperCase()
+        ? 'd.doc_no = $1' : 'lower(d.doc_no) = lower($1)'
+      const { rows } = await client.query(
+        `SELECT d.biz_type,
+                d.doc_no,
+                b.snapshot_date::text            AS snapshot_date,
+                b.id                             AS batch_id,
+                MAX(d.customer_name)             AS customer_name,
+                MAX(d.salesperson)               AS salesperson,
+                MAX(d.aging_category)            AS aging_category,
+                MAX(d.city)                      AS city,
+                MAX(d.doc_date)::text            AS doc_date,
+                SUM(d.amount_total)::float8      AS amount,
+                SUM(d.amount_over3m)::float8     AS over3m,
+                SUM(d.amount_3m)::float8         AS m3,
+                SUM(d.amount_2m)::float8         AS m2,
+                SUM(d.amount_1m)::float8         AS m1,
+                SUM(d.amount_current)::float8    AS cur,
+                COUNT(*)::int                    AS dup_rows
+           FROM receivable_detail d
+           JOIN import_batch b ON b.id = d.batch_id
+          WHERE ${condition}
+          GROUP BY d.biz_type, d.doc_no, b.snapshot_date, b.id
+          ORDER BY d.biz_type, b.snapshot_date, b.id`,
+        [raw]
+      )
+      if (rows.length) return { latest, rows }
 
-    const distinct = [...new Set(rows.map((r) => r.doc_no))]
-    const exactDocs = distinct.filter((d) => d.toLowerCase() === raw.toLowerCase())
+      // 先按业务线和单号选最近一次匹配的快照，再计数和限量。旧批次不能挤掉新单。
+      const { rows: matches } = await client.query(
+        `WITH recent AS (
+           SELECT DISTINCT ON (d.biz_type, d.doc_no)
+                  d.biz_type, d.doc_no, b.snapshot_date, b.id AS batch_id,
+                  MAX(d.customer_name) AS customer_name, MAX(d.salesperson) AS salesperson,
+                  SUM(d.amount_total)::float8 AS amount
+             FROM receivable_detail d
+             JOIN import_batch b ON b.id = d.batch_id
+            WHERE d.doc_no ILIKE $1 ESCAPE '\\' OR d.customer_name ILIKE $1 ESCAPE '\\'
+            GROUP BY d.biz_type, d.doc_no, b.snapshot_date, b.id
+            ORDER BY d.biz_type, d.doc_no, b.snapshot_date DESC, b.id DESC
+         )
+         SELECT *, to_char(snapshot_date,'YYYY-MM-DD') AS last_date, COUNT(*) OVER () AS total
+           FROM recent
+          ORDER BY snapshot_date DESC, biz_type, doc_no
+          LIMIT $2`,
+        [`%${escapeLike(raw)}%`, TRACE_MAX_CANDIDATES]
+      )
+      return { latest, rows, matches }
+    })
 
-    // ---- 精确没中：给候选，让使用者点一下就能查 ----
-    if (!exactDocs.length) {
-      if (!rows.length) {
+    if (!rows.length) {
+      if (!matches.length) {
         return res.json({ query: raw, match: 'none', series: [], candidates: [], latest })
       }
-      const byDoc = new Map()
-      for (const r of rows) {
-        const k = r.biz_type + '|' + r.doc_no
-        const prev = byDoc.get(k)
-        if (!prev || r.snapshot_date > prev.lastDate) {
-          byDoc.set(k, {
-            docNo: r.doc_no,
-            bizType: r.biz_type,
-            bizLabel: BIZ_TYPES[r.biz_type] || r.biz_type,
-            customerName: r.customer_name,
-            salesperson: r.salesperson,
-            lastDate: r.snapshot_date,
-            lastAmount: Number(r.amount || 0),
-            inLatest: latest[r.biz_type]?.id === r.batch_id,
-          })
-        }
-      }
-      const candidates = [...byDoc.values()]
-        .sort((a, b) => (b.lastDate || '').localeCompare(a.lastDate || ''))
-        .slice(0, TRACE_MAX_CANDIDATES)
+      const candidates = matches.map(r => ({
+        docNo: r.doc_no,
+        bizType: r.biz_type,
+        bizLabel: BIZ_TYPES[r.biz_type] || r.biz_type,
+        customerName: r.customer_name,
+        salesperson: r.salesperson,
+        lastDate: r.last_date,
+        lastAmount: Number(r.amount || 0),
+        inLatest: latest[r.biz_type]?.id === r.batch_id,
+      }))
+      const candidatesTotal = Number(matches[0].total)
       return res.json({
         query: raw,
         match: 'fuzzy',
         series: [],
         candidates,
-        candidatesTruncated: byDoc.size > candidates.length,
-        candidatesTotal: byDoc.size,
+        candidatesTruncated: candidatesTotal > candidates.length,
+        candidatesTotal,
         latest,
       })
     }
 
     // ---- 精确命中：连成时间线 ----
-    const wanted = new Set(exactDocs.map((d) => d.toLowerCase()))
     const groups = new Map()
     for (const r of rows) {
-      if (!wanted.has(r.doc_no.toLowerCase())) continue
       const k = r.biz_type + '|' + r.doc_no
       if (!groups.has(k)) groups.set(k, [])
       groups.get(k).push(r)
@@ -2621,6 +2614,7 @@ router.get('/customer-debt', async (req, res) => {
                 COALESCE(NULLIF(TRIM(d.department),''),'（未分类）') AS dept,
                 d.salesperson,
                 SUM(CASE WHEN d.biz_type = 'shipped_uninvoiced' THEN d.amount_total ELSE 0 END)      AS uninvoiced_amount,
+                SUM(CASE WHEN d.biz_type = 'shipped_uninvoiced' THEN COALESCE(d.wps_amount, d.amount_total) ELSE 0 END) AS uninvoiced_raw_amount,
                 SUM(CASE WHEN d.biz_type = 'shipped_uninvoiced' THEN d.amount_over3m ELSE 0 END)     AS uninvoiced_over3m,
                 COUNT(DISTINCT CASE WHEN d.biz_type = 'shipped_uninvoiced' THEN d.doc_no END)        AS uninvoiced_count,
                 SUM(CASE WHEN d.biz_type = 'billed_unpaid' THEN d.amount_total ELSE 0 END)           AS unpaid_amount,
@@ -2661,7 +2655,8 @@ router.get('/customer-debt', async (req, res) => {
           WHERE d.batch_id IN ($1, $2)
        )
        SELECT live.customer_name, source_names.original_name AS source_customer_name, live.dept, live.salesperson,
-              live.uninvoiced_amount, live.uninvoiced_over3m, live.uninvoiced_count,
+              live.uninvoiced_amount, live.uninvoiced_raw_amount, live.uninvoiced_over3m, live.uninvoiced_count,
+              ROUND(SUM(live.uninvoiced_raw_amount) OVER (), 2) AS filtered_uninvoiced_total,
               live.unpaid_amount, live.unpaid_over3m, live.unpaid_count,
               (COALESCE(live.uninvoiced_amount,0) + COALESCE(live.unpaid_amount,0)) AS total_receivable,
               COALESCE(rc.contract_count, 0)::int      AS contract_count,
@@ -2694,6 +2689,8 @@ router.get('/customer-debt', async (req, res) => {
     )
 
     const list = rows.rows
+    const uninvoicedTotal = Number(list[0]?.filtered_uninvoiced_total ?? 0)
+    for (const row of list) delete row.filtered_uninvoiced_total
 
     if (req.query.exportProducts === '1') {
       const { rows: productBalances } = await query(
@@ -2775,10 +2772,24 @@ router.get('/customer-debt', async (req, res) => {
     trend.diff = trend.start === null || trend.end === null ? null : trend.end - trend.start
     trend.pct = trend.start ? (trend.diff / trend.start) * 100 : null
     const sum = (k) => list.reduce((a, r) => a + Number(r[k] || 0), 0)
+    // 全表核对只在已列正余额与开票表一致时提供，负余额不摊入其他客户的欠款。
+    let invoiceCheck = null
+    if (billedId && !q && !dept && !only) {
+      const { rows: [check] } = await query(`
+        SELECT sum(unpaid_amount) FILTER (WHERE unpaid_amount>0)::float8 AS positive,
+               count(*) FILTER (WHERE unpaid_amount<0)::int AS "negativeCount",
+               sum(unpaid_amount) FILTER (WHERE unpaid_amount<0)::float8 AS negative,
+               sum(unpaid_amount)::float8 AS net
+          FROM customer_invoice WHERE unpaid_amount<>0`)
+      if (check.negativeCount && Math.round(check.positive * 100) === Math.round(sum('unpaid_amount') * 100)) {
+        invoiceCheck = check
+      }
+    }
     const summary = {
+      invoiceCheck,
       customerCount: list.length,
-      totalReceivable: sum('total_receivable'),
-      uninvoicedAmount: sum('uninvoiced_amount'),
+      totalReceivable: Math.round((uninvoicedTotal + sum('unpaid_amount')) * 100) / 100,
+      uninvoicedAmount: uninvoicedTotal,
       unpaidAmount: sum('unpaid_amount'),
       uninvoicedOver3m: sum('uninvoiced_over3m'),
       unpaidOver3m: sum('unpaid_over3m'),

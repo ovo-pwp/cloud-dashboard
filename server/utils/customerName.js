@@ -1,18 +1,4 @@
-/**
- * 客户名规范化（2026-11-19）
- *
- * 源表客户名写法五花八门：
- *   「个金部—陶俊元」                破折号混用
- *   「中行南宁分行李源」             机构和人名连写
- *   「中行-防城港分行-个金部卢玉莲」  分隔符只写了一半
- *   「一个金部-沈洋」                部门名写错（一个 → 个）
- *   「杭州平安 施总」                 中间多个空格
- *
- * 归一目标：统一成「机构-部门-姓名」，半角减号分隔。
- *
- * ⚠️ 原则：**宁可少改也不串客户**——拆出来的「人名」必须通过校验才落刀。
- */
-
+/** 客户名称标准化。缺少私有字典时执行基础清洗。 */
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -25,7 +11,7 @@ let _dict = null
 export function loadNameDict() {
   if (_dict) return _dict
   try {
-    const raw = JSON.parse(fs.readFileSync(DICT_FILE, 'utf8'))
+    const raw = fs.existsSync(DICT_FILE) ? JSON.parse(fs.readFileSync(DICT_FILE, 'utf8')) : {}
     _dict = {
       names: new Set(raw.names || []),
       orgs: (raw.orgs || []).slice().sort((a, b) => b.length - a.length),
@@ -83,16 +69,7 @@ const ORG_SUFFIXES = [
 /** 部门简称（可跟在机构后面，源表里常常省了「部」） */
 const DEPT_SHORT = ['个金', '个贷', '个数', '三农', '私银', '财富', '零售', '卡', '网金']
 
-/**
- * 人名里的多余「一」：源表把「刘洋」写成「刘一洋」、「郑鹏」写成「郑一鹏」。
- * 2026-11-23 使用者「把那些有一的去掉一」。
- *
- * 🔴 **只动人名段，绝不碰机构名**：`五一路支行` 里的「一」是真地名，
- *    去掉就成了「五路支行」。所以：
- *      · 只看最后一段（人名所在段）；
- *      · 必须形如「姓 + 一 + 1~2 字」，且首字是常见姓氏；
- *      · 「五一路支行」这种首字不是姓氏、或长度不对的，一律不匹配。
- */
+
 const YI_NAME_RE = /^([\u4e00-\u9fa5])一([\u4e00-\u9fa5]{1,2})$/
 
 function stripYiInPerson(person) {
@@ -102,11 +79,7 @@ function stripYiInPerson(person) {
   return m[1] + m[2]
 }
 
-/**
- * 人名校验：够不够像一个人名
- * @param strict true=必须整段就是人名（用于「机构切完剩下的」这种已定边界的场合）；
- *               false=允许「以称呼结尾」（如「阿兴行长」「陈经理」）
- */
+
 function looksLikePerson(name, dict, strict = false) {
   if (!name || name.length < 2 || name.length > 5) return false
   if (!/^[一-龥·]+$/.test(name)) return false
@@ -136,16 +109,15 @@ function findOrgBoundary(text) {
   return null
 }
 
-/** 用「称呼」切分：阿兴行长 / 霞姐 / 陈经理 */
+
 function splitByTitle(text, dict) {
   for (const t of TITLES) {
     if (!text.endsWith(t) || text.length <= t.length) continue
     const rest = text.slice(0, text.length - t.length)
-    // 先试 2 字名（「阿兴行长」），机构不合法再退到 1 字（「杭州平安施总」→「杭州平安-施总」）
     for (const n of [2, 1]) {
       if (rest.length < n) continue
       const person = rest.slice(rest.length - n)
-      if (ORG_CHAR.test(person[0])) continue             // 首字是机构字（「城霞姐」的「城」、「行娟姐」的「行」）
+      if (ORG_CHAR.test(person[0])) continue
       const org = rest.slice(0, rest.length - n)
       if (!org) continue
       if (!orgLooksValid(org, dict)) continue
@@ -179,7 +151,6 @@ function trySplit(text, dict) {
   // 1) 机构后缀定位（最可靠：分行/部/室 这些是硬边界）
   const b = findOrgBoundary(text)
   if (b && b.rest) {
-    // 先剥部门简称：「中行南宁分行个金潘姐」→ 机构带个金、人名潘姐
     for (const dep of DEPT_SHORT) {
       if (b.rest.startsWith(dep)) {
         const p = b.rest.slice(dep.length)
@@ -189,7 +160,6 @@ function trySplit(text, dict) {
     if (looksLikePerson(b.rest, dict)) return { org: b.org, person: b.rest, how: 'suffix' }
   }
 
-  // 2) 称呼切分（「…霞姐」「…陈经理」）
   const t = splitByTitle(text, dict)
   if (t) return { org: t.org, person: t.person, how: 'title' }
 
@@ -258,7 +228,6 @@ export function normalizeCustomerName(raw, dict = null) {
     }
   }
 
-  // ── 3.5 人名里的多余「一」（刘一洋 → 刘洋；机构名不动）────────
   {
     const list = s.split('-').filter(Boolean)
     if (list.length) {

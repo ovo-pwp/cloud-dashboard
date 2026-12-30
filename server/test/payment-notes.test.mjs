@@ -34,7 +34,8 @@ test('按同批开票表识别当日回款和跨月补录，保护人工备注�
       CREATE TABLE receivable_detail (batch_id int, doc_no text, amount_total numeric,
         customer_name text, department text, salesperson text);
       CREATE TABLE customer_invoice (plan_no text, customer text, pay_date date, pay_amount numeric,
-        unpaid_amount numeric, imported_at timestamptz);
+        unpaid_amount numeric, imported_at timestamptz, invoice_date date, salesperson text,
+        invoice_status text, refund_status text);
       CREATE TABLE pay_info (doc_no text PRIMARY KEY, pay_date text, pay_amt numeric, unpaid numeric, pulled_at timestamptz);
       CREATE TABLE ledger_note (biz_type text, card_key text, department text, customer text, source text,
         note text, updated_at timestamptz DEFAULT now(), PRIMARY KEY (biz_type, card_key, department, customer));
@@ -46,7 +47,7 @@ test('按同批开票表识别当日回款和跨月补录，保护人工备注�
                CASE WHEN i <= 2 THEN '补录客户' WHEN i IN (3,4) THEN '混合客户'
                     WHEN i = 5 THEN '人工客户' ELSE '当日客户' END, '示例部门', '演示销售'
           FROM generate_series(1,27) AS i;
-      INSERT INTO customer_invoice
+      INSERT INTO customer_invoice (plan_no,customer,pay_date,pay_amount,unpaid_amount,imported_at)
         SELECT doc_no, customer_name,
                CASE WHEN doc_no IN ('DEMO-1','DEMO-2','DEMO-3') THEN DATE '2026-11-30' ELSE DATE '2026-12-16' END,
                amount_total, 0, '2026-12-16 09:00+08'
@@ -71,9 +72,19 @@ test('按同批开票表识别当日回款和跨月补录，保护人工备注�
     assert.match(byCustomer.get('混合客户'), /正常回款\s*1\s*笔\s*100/)
     for (const { note } of saved) assert.doesNotMatch(note, /无回款记录|源表删行|只回/)
 
+    await testPool.query(`
+      UPDATE customer_invoice SET pay_date=NULL,pay_amount=0,refund_status='退票红冲不重开'
+        WHERE plan_no='DEMO-1';
+      INSERT INTO customer_invoice (plan_no,customer,invoice_date,pay_date,pay_amount,unpaid_amount,imported_at)
+        VALUES ('NEW','同日客户','2026-12-16','2026-12-16',65,0,'2026-12-16 09:00+08');
+    `)
+    await annotate()
+    const reclassified = await notes()
+    assert.match(reclassified.find(r => r.customer === '补录客户').note, /退票红冲不重开/)
+    assert.match(reclassified.find(r => r.customer === '同日客户').note, /当日开票回款/)
     await testPool.query("UPDATE customer_invoice SET imported_at = '2026-12-15 09:00+08', pay_date = NULL")
     assert.equal((await annotate()).skipped, true)
-    assert.deepEqual(await notes(), saved)
+    assert.deepEqual(await notes(), reclassified)
 
     await testPool.query("INSERT INTO import_batch VALUES (3,'billed_unpaid','2026-12-17','2026-12-17 09:00+08')")
     await testPool.query("UPDATE customer_invoice SET imported_at = '2026-12-17 09:00+08', pay_date = '2026-12-16'")

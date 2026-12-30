@@ -36,9 +36,8 @@
     <!-- 口径说明：原来一路加成一整段（10-13 使用者「删掉重复的没有用的」），现在压成 3 行 -->
     <div class="note">
       <b>统计口径</b>：余额两列取 <b>1个月以上</b>（不含「当月」—— 当月档月内只涨不跌，会盖住趋势），环比同口径。<br />
-      <b>当日回款</b> / <b>当日已开票</b> 是推算值：源表是「还没回款 / 还没开票」的快照，单子结清后即消失，
-      这两个数 = <b>相邻两批</b>「整笔消失 + 金额变小」的单据金额，用<b>全量口径</b>（含当月，与左边「1个月以上」不能直接加减）。<br />
-      基准 = 上一个可用批次（周末 / 假期会断档）；<b>「当日」指该行自己那天</b>，见每格下面的「较 MM-DD」——隔 N 天时这格就是 N 天合计。
+      <b>当日回款</b>按 WPS 回款日期汇总该日回款金额，补录归回实际回款日。<br />
+      <b>当日已开票</b>按相邻两批未开票余额减少额推算，含当月。跨日时显示两批之间的变化。
       <template v-if="trend.length < 2">
         目前只有 {{ trend.length }} 个快照日期，再多跑几批才看得出变化。
       </template>
@@ -74,7 +73,11 @@
         </el-table-column>
         <el-table-column :label="line.flowLabel" min-width="170" align="right">
           <template #default="{ row }">
-            <span v-if="!row[line.key] || row[line.key].flow === null" class="muted">—</span>
+            <template v-if="line.key === 'billed_unpaid'">
+              <span v-if="row[line.key]?.paidAmount != null" class="flow" title="按 WPS 回款日期汇总">{{ fmt(row[line.key].paidAmount) }}</span>
+              <span v-else class="muted">—</span>
+            </template>
+            <span v-else-if="!row[line.key] || row[line.key].flow === null" class="muted">—</span>
             <span v-else>
               <span class="flow" :title="flowTitle(row, line.key)">{{ fmt(row[line.key].flow) }}</span>
               <!--
@@ -211,7 +214,7 @@ function dateTitle(row) {
   return `源文件 ${L.sourceFile || '—'} ｜ 导入于 ${formatTime(L.importedAt)}`
 }
 
-/** 回款 / 已开票 是推算值，悬停给出算式依据，免得被当成源表字段 */
+/** 已开票按快照差异推算，悬停显示依据。 */
 function flowTitle(row, key) {
   const L = row[key]
   if (!L || L.flow === null) return ''

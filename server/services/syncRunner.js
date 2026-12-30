@@ -37,19 +37,14 @@ const LOG_PATH = path.join(PROJECT_ROOT, 'server', 'logs', 'sync.log')
 // 所以不能用 fs.existsSync 直接判断，要走 resolveExecutable 到 PATH 里找。
 const PY =
   process.env.PYTHON_PATH ||
-  'C:/Users/Administrator/.workbuddy/binaries/python/envs/default/Scripts/python.exe'
-// ⚠ 取数脚本全项目只有这一份（桌面 `看板模板\kdocs_pull.py`），这是唯一的权威副本。
-//   2026-09-29 删除了 `deploy/kdocs/kdocs_pull.py`：那份是旧副本，缺一条业务规则
-//   （「备注含『无效订单』的行不计入已发货未开票看板」），一旦被误用会让看板凭空多出
-//   2 条单 / 25,476.86 元且不报任何错。旧副本已备份到 `.backup/20260929-1830/`。
-//   要改取数逻辑，改桌面那份；不要在这里或 deploy/ 下再复制一份。
+  (process.platform === 'win32' ? 'python' : 'python3')
 const KDOCS_PULL =
-  process.env.KDOCS_PULL_SCRIPT || 'C:/Users/Administrator/Desktop/看板模板/kdocs_pull.py'
+  process.env.KDOCS_PULL_SCRIPT || 'scripts/kdocs_pull.py'
 
 const MAX_LOG_LINES = 400
 const RESULT_PREFIX = 'SYNC_RESULTS '
 
-function readSourceResults(lines) {
+export function readSourceResults(lines) {
   const line = lines.findLast((entry) => entry.startsWith(RESULT_PREFIX))
   if (!line) return null
   try {
@@ -688,7 +683,6 @@ export async function startSync({ trigger = 'manual', source = 'all' } = {}) {
     // 🔴 手动同步的收尾必须和定时同步一致（2026-11-25 修）：
     //   以前只有 scheduler 会写「客户欠款日快照」和重算回款备注，手动点「立即同步」不写，
     //   于是当天页面已经是新数据、快照却停在上一轮定时同步 —— 「较昨日」凭空多出
-    //   360,000（杭州平安杨薇娜 当时已结清但从快照里没消失），合计也和页面差 36 万。
     //   开票明细和未回款同批入库后，再重算回款备注。
     if (updated?.some(({ key }) => key === 'billed_unpaid') && updated.some(({ key }) => key === 'customer_invoice')) {
       try {

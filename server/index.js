@@ -121,7 +121,9 @@ app.use((err, req, res, next) => {
 // ------------------------------------------------------------
 // 启动
 // ------------------------------------------------------------
-const PORT = process.env.PORT || 3000
+if (!process.env.DATABASE_URL) throw new Error('缺少 DATABASE_URL')
+const HOST = process.env.HOST || '127.0.0.1'
+const PORT = Number(process.env.PORT) || 3000
 
 // ------------------------------------------------------------
 // 启动前安全闸
@@ -150,7 +152,7 @@ if (guard.level === 'warn') {
 }
 
 // 启动文件夹监控（自动导入），仅非生产环境默认启用，也可用 IMPORT_WATCH_ENABLED 关掉
-const watchEnabled = process.env.IMPORT_WATCH_ENABLED !== 'false'
+const watchEnabled = process.env.IMPORT_WATCH_ENABLED === 'true'
 if (watchEnabled) {
   startWatcher(
     process.env.IMPORT_WATCH_FOLDER,
@@ -166,7 +168,7 @@ const syncBoot = await initSyncState()
 // （放在 initSyncState 之后，保证第一轮抢锁前状态已恢复）
 startScheduler()
 
-const server = app.listen(PORT, async () => {
+const server = app.listen(PORT, HOST, async () => {
   console.log(`\n  Server running on http://localhost:${PORT}`)
 
   // 本机所有非回环 IPv4，方便把地址发给同事
@@ -175,7 +177,7 @@ const server = app.listen(PORT, async () => {
     .flat()
     .filter((i) => i && i.family === 'IPv4' && !i.internal)
     .map((i) => i.address)
-  if (lan.length) {
+  if (lan.length && HOST === '0.0.0.0') {
     console.log(`  局域网访问: ${lan.map((ip) => `http://${ip}:${PORT}`).join('  ')}`)
   }
 

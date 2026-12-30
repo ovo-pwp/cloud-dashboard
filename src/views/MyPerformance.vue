@@ -180,11 +180,7 @@
         </div>
       </template>
       <el-table v-loading="detailLoading" :data="detailRows" border size="small" empty-text="没有符合条件的明细" class="performance-table">
-        <!-- 列宽按内容实测值重排（2026-10-10）：
-             原来「单据编号」富余 44px、「备注」富余一大截，而「客户名称」只有 180px、
-             实际最长要 239px（如「招行宁波分行-信用卡部周黎俊」）⇒ 客户名被截断。
-             把富余的宽度让给客户名称，让它能完整显示。
-             2026-10-19：列名改为按业务线显示「合同执行编号 / 报账方案编号」，6 个字，宽度 125 → 135。 -->
+
         <el-table-column prop="docDate" :label="dateLabel" width="114" align="center" />
         <el-table-column prop="docNo" :label="docNoLabel" min-width="135" show-overflow-tooltip />
         <el-table-column prop="customer" label="客户名称" min-width="240" show-overflow-tooltip />
@@ -414,7 +410,7 @@ const myDeltaAmount = computed(() => {
   return Number(mySummary.value.total || 0) - Number(p.total || 0)
 })
 
-/** 涨红跌绿（全站金额语义色）；持平走中性灰 —— 不显示「↑0.00万」这种没信息量的读数 */
+
 const myDeltaClass = computed(() => {
   const d = myDeltaAmount.value
   if (d === null || Math.abs(d) < 0.005) return 'delta-flat'
@@ -606,7 +602,7 @@ function normAccounts(list) {
 /** 业务员候选名单：**只取当前业务线**（2026-10-24 使用者「这里按照业务员来」）。
  *
  *  原来是三条线的并集，理由是「只取前两个会漏掉只在客户平台有单的人」。
- *  实际用起来下拉里会混进别条线的人（如客户平台的「农立珍」「大客户中心」），
+ *  实际用起来下拉里会混进别条线的人（如客户平台的「业务员乙」「大客户中心」），
  *  在「已开票未回款」页看着莫名其妙 ⇒ 改成跟当前业务线一致，切 tab 时重新加载。
  */
 async function loadSalespersonList() {

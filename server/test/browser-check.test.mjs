@@ -25,8 +25,9 @@ const CDP_PORT = Number(process.env.CDP_PORT) || 9222
 const APP = process.env.APP_URL || 'http://127.0.0.1:5173'
 // 账号默认从 .env 取（与后端同一份配置）：密码在 .env 里改过之后，
 // 测试不该还拿旧值去登（那样会以「登录失败」的样子报出来，容易误判成功能坏了）
-const TEST_USER = process.env.TEST_LOGIN_USER || process.env.LOGIN_USER || '4111'
-const TEST_PASS = process.env.TEST_LOGIN_PASSWORD || process.env.LOGIN_PASSWORD || '4111'
+const TEST_USER = process.env.TEST_LOGIN_USER || process.env.LOGIN_USER || ''
+const TEST_PASS = process.env.TEST_LOGIN_PASSWORD || process.env.LOGIN_PASSWORD || ''
+if (!TEST_USER || !TEST_PASS) throw new Error('本地浏览器测试需要 TEST_LOGIN_USER 和 TEST_LOGIN_PASSWORD')
 const TOKEN_KEY = 'cloud-dashboard:auth-token'
 const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const SHOTS = path.join(PROJECT_ROOT, 'test-results', 'browser')

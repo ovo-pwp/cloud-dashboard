@@ -1,0 +1,20 @@
+# 本地开发使用。只提供绑定回环地址的独立数据库，前后端由 npm 命令启动。
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-cloud_dashboard_demo}
+      POSTGRES_USER: ${POSTGRES_USER:-dashboard_dev}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?请先运行 npm run setup:local}
+      TZ: Asia/Shanghai
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-55432}:5432"
+    volumes:
+      - dev_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 2s
+      timeout: 4s
+      retries: 20
+volumes:
+  dev_pgdata:

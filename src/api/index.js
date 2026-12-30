@@ -92,10 +92,7 @@ export function getAgingBySalesperson(bizType) {
 }
 
 /**
- * 两条销售线的「本批 vs 上批」差异（新增 / 补录 / 回款或已开票 / 金额改动）。
- *
- * 2026-10-14 提到这里：以前只有 DailyShipPay 内部直接 request.get，现在 /home 的
- * 「当日回款」卡也要用，统一走这个封装，别再各写各的路径。
+ * 相邻快照的余额变化。已开票业务另返回基于 WPS 回款日期的 paymentBreakdown。
  */
 export function getLineDelta(bizType, salesperson) {
   const params = { bizType }

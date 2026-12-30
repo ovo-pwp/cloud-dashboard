@@ -110,6 +110,7 @@ export async function importExcel(pool, { bizType, xlsxPath, snapshotDate, verif
   if (verify && (toText(rows[0]?.[0]) !== meta.nameField || toText(rows[0]?.[6]) !== meta.label)) {
     throw new Error('表头中的单据编号或余额列与当前业务不符')
   }
+  const hasWpsAmount = bizType === 'shipped_uninvoiced' && toText(rows[0]?.[16]) === 'WPS未开票原值'
 
   // ---------- 转换 + 质量校验 ----------
   const records = []
@@ -130,6 +131,12 @@ export async function importExcel(pool, { bizType, xlsxPath, snapshotDate, verif
     const rawSalesperson = toText(r[5])
     const agingCategory = toText(r[2])
     const amountTotal = toNumber(r[6])
+    // 保留原值文本供 PostgreSQL 精确求和，单据金额和账龄仍取 WPS 显示的两位小数。
+    const wpsAmount = hasWpsAmount ? toText(r[16]) : null
+    if (hasWpsAmount && (!wpsAmount || !/^\d+(?:\.\d+)?$/.test(wpsAmount) ||
+      !Number.isFinite(amountTotal) || Math.abs(Number(wpsAmount) - amountTotal) > 0.005000001)) {
+      throw new Error(`未开票第 ${lineNo} 行的 WPS 原值缺失或与显示金额不一致`)
+    }
     const amountOver3m = toNumber(r[7])
     const amount3m = toNumber(r[8])
     const amount2m = toNumber(r[9])
@@ -187,7 +194,7 @@ export async function importExcel(pool, { bizType, xlsxPath, snapshotDate, verif
     const department = deptFromSheet || split.department
     const salesperson = split.salesperson
 
-    sumTotal += amountTotal
+    sumTotal += hasWpsAmount ? Number(wpsAmount) : amountTotal
 
     records.push({
       doc_no: docNo,
@@ -201,6 +208,7 @@ export async function importExcel(pool, { bizType, xlsxPath, snapshotDate, verif
       department,
       salesperson,
       amount_total: amountTotal,
+      wps_amount: wpsAmount,
       amount_over3m: amountOver3m,
       amount_3m: amount3m,
       amount_2m: amount2m,
@@ -217,7 +225,6 @@ export async function importExcel(pool, { bizType, xlsxPath, snapshotDate, verif
       //    循环结束后统一用 toCityBatch 归一化成**只到市**，见下方注释。
       city: toText(r[13]) || null,
       // 第 15 列 = 「行系」（2026-10-19 加，使用者「明细把行系和地区也展示出来」）。
-      //   值 = 工行/中行/建行/农信/邮储/农行/其他金融行业-桂林银行/非金融行业-*。
       //   ⚠️ 只有「已发货未开票」源表(对账表)有这列；「已开票未回款」源表(开票表)没有
       //      ⇒ 那条线恒为 null，明细页显示空。两线列序靠取数脚本补齐占位列保持一致
       //      （见 kdocs_pull.py 里「…备注 | 地址 | 行系」的注释）。
@@ -233,7 +240,7 @@ export async function importExcel(pool, { bizType, xlsxPath, snapshotDate, verif
   const cities = toCityBatch(records.map((r) => r.city))
   records.forEach((r, i) => { r.city = cities[i] })
 
-  const grandTotal = Math.round(sumTotal * 100) / 100
+  let grandTotal = Math.round(sumTotal * 100) / 100
 
   // ---------- 入库（事务，同类型同日覆盖）----------
   let batchId
@@ -265,6 +272,7 @@ export async function importExcel(pool, { bizType, xlsxPath, snapshotDate, verif
       'amount_2m', 'amount_1m', 'amount_current', 'follow_up_note', 'data_warning',
       'city', 'row_system',
     ]
+    if (hasWpsAmount) cols.push('wps_amount')
     const placeholders = cols.map((_, idx) => `$${idx + 1}`).join(',')
 
     for (const rec of records) {
@@ -276,7 +284,7 @@ export async function importExcel(pool, { bizType, xlsxPath, snapshotDate, verif
     }
 
     const check = await client.query(
-      `SELECT COUNT(*) AS cnt, COALESCE(SUM(amount_total),0) AS total
+      `SELECT COUNT(*) AS cnt, ROUND(COALESCE(SUM(${hasWpsAmount ? 'wps_amount' : 'amount_total'}),0), 2) AS total
          FROM receivable_detail WHERE batch_id = $1`,
       [batchId]
     )
@@ -291,18 +299,7 @@ export async function importExcel(pool, { bizType, xlsxPath, snapshotDate, verif
       )
     }
 
-    // 🔴 批次合计**以库里的精确求和为准**回写（2026-10-12 修）
-    //
-    //    `amount_total` 是 `NUMERIC(16,2)`，Postgres 在 INSERT 时**逐行**四舍五入；
-    //    而上面的 `grandTotal` 是「先累加未舍入的原值、最后再舍入一次」——
-    //    **先加后舍 ≠ 先舍后加**：源表只要出现 3 位以上小数，两者就会差 ¥0.01。
-    //    实测（2026-10-12）：批次合计 11,271,881.24 vs 明细求和 11,271,881.23，
-    //    导致 `npm run test:audit` 的「/summary 与批次记录一致」随机失败（前 7 批都是 0.00，
-    //    说明这是**数据相关**的偶发，不是每次都有）。
-    //
-    //    看板上的每一个环比都是「本批合计 − 上批合计」，而明细页表尾合计走的是
-    //    `SUM(amount_total)`。两者必须严格相等，否则同一屏里两个数对不上。
-    //    所以直接把库里的值写回批次 —— 从此「批次合计 ≡ 明细求和」恒成立。
+    // 批次、看板、同步校验共用数据库的十进制合计。没有原值的旧表仍按分合计。
     if (Math.abs(dbTotal - grandTotal) > 0) {
       await client.query('UPDATE import_batch SET total_amount = $2 WHERE id = $1', [
         batchId,
@@ -310,6 +307,7 @@ export async function importExcel(pool, { bizType, xlsxPath, snapshotDate, verif
       ])
     }
 
+    if (hasWpsAmount) grandTotal = dbTotal
     await verify?.(client, { rows: records.length, amount: grandTotal, batchId })
   }, transaction)
 
@@ -323,20 +321,7 @@ export async function importExcel(pool, { bizType, xlsxPath, snapshotDate, verif
   }
 }
 
-/**
- * 从「客户平台」客户名解析出城市（2026-10-19 地区列专用）。
- *
- * 源表（客户未回款平台 sheet 196）没地址列，但客户名格式稳定有两种：
- *   ① "广西工行（营销品及办公用品）-工行崇左分行-崇左市-线下"  → 含 "XX市"
- *   ② "中国工商银行股份有限公司梧州分行"                     → 以 "XX分行/支行/分理处" 结尾
- * 表里 26 个唯一客户名几乎都是工行，模式固定 ⇒ 这两条够用。
- *
- * 🔴 ② 必须是「白名单匹配」而不是正则抽取。
- *   最初写成 /([\u4e00-\u9fa5]{2,4})(?:分行|支行|分理处)/ 会把
- *   「中国工商银行股份有限公司来宾分行」抽成「公司来宾市」——
- *   因为"股份有限公司"这几个字也被当成了市名的一部分。
- *   改成先扫一遍已知地名，命中才算，宁可留空（前端显示「—」）也不给出错误地区。
- */
+
 const GUANGXI_CITY_TOKENS = [
   '南宁市', '柳州市', '桂林市', '梧州市', '北海市',
   '防城港市', '钦州市', '贵港市', '玉林市', '百色市',
@@ -347,8 +332,6 @@ const GUANGXI_CITY_TOKENS = [
 const PLATFORM_CITY_ALIASES = {
   横县: '南宁市', 横州市: '南宁市',
   藤县: '梧州市',
-  // 工行东盟支行（东盟商务区位于南宁市江南区）——源表里写的是"东盟商务支行"，
-  // 名字里没有"南宁"两个字，不加这条会解析不到（实测 6 行 / 7,620 元）。
   东盟商务: '南宁市',
 }
 
@@ -467,7 +450,6 @@ export async function importCustomerPlatformUnpaid(pool, { xlsxPath, snapshotDat
       diff_adjustment: toNumber(at(r, '差异调整')),
       report_plan_no: col(at(r, '报账方案编号')),
       account_customer: accountCustomer,
-      // 业务员别名（吴青→吴雨霏）：手工「表格视图」导出直接入库时也要换名
       salesperson: aliasSalesman(col(at(r, '业务员'))) || '未指定',
       remark: col(at(r, '备注')),
       // 地区（2026-10-19）：源表无地址列，从 customer_name 解析；解析不到就 null
@@ -479,7 +461,6 @@ export async function importCustomerPlatformUnpaid(pool, { xlsxPath, snapshotDat
 
   // ---------- 整列填成同一个值 = 源表被下拉填充污染（2026-12-03 新增）----------
   // 使用者问「这个怎么只有一个业务员」：源表 196 的「挂账客户 / 业务员」两列被整列
-  // 填成「行长室-谢佳 / 雷小慧」，267 单里 259 单挂同一个人，而同一批订单上一期分属 6 个业务员。
   // 这种脏数据如果入库，看板会显示「所有客户平台单都是一个人的」。
   // 判定：行数 ≥ 20 且**某一个值占到 90% 以上** → 视为源表填写错误，
   // **不写入本次快照**（保住上一份正确数据），由调用方记日志。
@@ -511,7 +492,6 @@ export async function importCustomerPlatformUnpaid(pool, { xlsxPath, snapshotDat
 
   // ---------- 重复批检测（2026-09-29 新增）----------
   // 源表《客户未回款》按周出数，但同步每天跑，于是库里会出现内容完全相同的连续快照
-  // （实测 09-24 与 09-28 两批的行数/金额/最早最晚订单日期逐项一致）。
   // 这种批入库后，「较上期」恒为 0.0%，看板失去意义，而且会把真正的上期挤掉。
   //
   // 先用行数、销售金额和订单日期范围筛出候选重复批，再逐行核对内容。

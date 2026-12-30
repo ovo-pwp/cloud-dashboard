@@ -10,7 +10,7 @@
 #
 #   2) 用 base64 生成数据库密码
 #      → base64 会产出 '/' 和 '#'，而 compose 是把密码拼进 DATABASE_URL 的：
-#        postgresql://用户:密码@db:5432/库名
+#        DATABASE_URL 由 Compose 利用 POSTGRES_* 变量组合。
 #        密码里的 '/' 或 '#' 会让 pg 直接抛 ERR_INVALID_URL，api 容器起不来；
 #        密码里的 '%' 会被 URL 解码，导致密码静默变成另一个值，报认证失败。
 #

@@ -62,7 +62,6 @@ export function buildXlsx({ columns, rows, sheetName = '明细' }) {
 
   // 金额列套千分位两位小数
   // 注意：SheetJS 读回文件时只还原格式化后的文本（cell.w），不会重建 cell.z，
-  //      所以校验格式是否正确要看 w（如 "1,234.50"），而不是 z。
   const moneyCols = []
   columns.forEach((c, i) => {
     if (c.money) moneyCols.push(i)

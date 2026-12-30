@@ -8,20 +8,20 @@
  *
  * 配置（.env）：
  *   KDOCS_SCHEDULER_ENABLED=true        # 是否启用（默认 false）
- *   KDOCS_SCHEDULER_INTERVAL_MIN=60     # 轮询间隔（分钟），默认 60，最小 1
- *   PYTHON_PATH=C:/Users/.../python.exe # Python 路径
- *   KDOCS_PULL_SCRIPT=C:/Users/.../kdocs_pull.py  # 抓取脚本路径
- *   IMPORT_WATCH_FOLDER=C:/Users/.../应收看板-数据导出  # 导出目录
+ *   KDOCS_SCHEDULER_INTERVAL_MIN=60     # 未开票、客户平台未回款
+ *   KDOCS_INVOICE_INTERVAL_MIN=10       # 已开票未回款与客户开票明细
+ *   REPORTS_REFRESH_HOURS=6             # 客户对账明细
+ *   PYTHON_PATH=python # Python 路径
+ *   KDOCS_PULL_SCRIPT=scripts/kdocs_pull.py  # 抓取脚本路径
+ *   IMPORT_WATCH_FOLDER=data/exports  # 导出目录
  */
 import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import os from 'node:os'
-import { fileURLToPath } from 'node:url'
 import { resolveExecutable } from './utils/executable.js'
-import path from 'path'
 
 import { pool, query } from './db/pool.js'
-import { regularSources, runSourceBatch, syncSources, summarizeResults } from './services/syncSources.js'
+import { runSourceBatch, selectedSources, syncSources, summarizeResults } from './services/syncSources.js'
 // 每天备份一次数据库：历史快照不可再生（源表只有「当前状态」），丢了无法重建
 import { runBackup } from './services/dbBackup.js'
 // 「当日回款」自动标注：判断每笔是真回款 / 补录 / 源表删行（2026-10-27 使用者要求「每天都是这样」）
@@ -40,6 +40,7 @@ import {
   acquireSyncLock,
   releaseSyncLock,
   pushSyncLog,
+  readSourceResults,
 } from './services/syncRunner.js'
 
 // ------------------------------------------------------------
@@ -47,11 +48,59 @@ import {
 // ------------------------------------------------------------
 const ENABLED = process.env.KDOCS_SCHEDULER_ENABLED === 'true'
 const INTERVAL_MIN = Math.max(1, Number(process.env.KDOCS_SCHEDULER_INTERVAL_MIN) || 60)
-const INTERVAL_MS = INTERVAL_MIN * 60 * 1000
+const INVOICE_INTERVAL_MIN = Math.max(1, Number(process.env.KDOCS_INVOICE_INTERVAL_MIN) || 10)
+const RECON_HOURS = Math.max(1, Number(process.env.REPORTS_REFRESH_HOURS) || 6)
+const MINUTE = 60_000
+const INTERVAL_MS = Math.min(INTERVAL_MIN, INVOICE_INTERVAL_MIN, RECON_HOURS * 60) * MINUTE
+const invoiceSources = selectedSources('billed_unpaid')
+const standardSources = syncSources.filter(source => !invoiceSources.includes(source) && source.key !== 'customer_recon')
+
+// 按计划时点计时；失败或跳过的组不推进下次时间。重试不会重抓刚更新的组。
+export function createSourceSchedule(invoiceMin = INVOICE_INTERVAL_MIN, standardMin = INTERVAL_MIN, reconHours = RECON_HOURS) {
+  const groups = [
+    { sources: invoiceSources, period: invoiceMin * MINUTE, next: 0 },
+    { sources: standardSources, period: standardMin * MINUTE, next: 0 },
+    { sources: selectedSources('customer_recon'), period: reconHours * 60 * MINUTE, next: 0 },
+  ]
+  return {
+    due(slot) {
+      return groups.filter(group => group.next <= slot).flatMap(group => group.sources)
+    },
+    completed(slot, results) {
+      const done = new Set(results.filter(r => ['updated', 'unchanged'].includes(r.status)).map(r => r.key))
+      for (const group of groups) {
+        if (group.sources.every(source => done.has(source.key))) group.next = slot + group.period
+      }
+    },
+  }
+}
+const sourceSchedule = createSourceSchedule()
+let restoreSchedule = true
+
+async function dueSources(slot) {
+  if (restoreSchedule) {
+    // 服务重启时沿用最近的自动同步回执，避免没到期的慢表也被重新拉取。
+    const { rows } = await query(`
+      SELECT started_at, log FROM sync_run
+       WHERE trigger='scheduler' AND NOT active AND log LIKE '%SYNC_RESULTS %'
+         AND started_at >= now() - make_interval(mins => $1)
+       ORDER BY id ASC`, [Math.ceil(Math.max(INTERVAL_MIN, RECON_HOURS * 60, INVOICE_INTERVAL_MIN))])
+    const now = Date.now()
+    for (const row of rows) {
+      const results = readSourceResults(row.log.split('\n'))
+      if (results) {
+        const slow = results.filter(r => !invoiceSources.some(source => source.key === r.key))
+        sourceSchedule.completed(slot - Math.max(0, now - new Date(row.started_at).getTime()), slow)
+      }
+    }
+    restoreSchedule = false
+  }
+  return sourceSchedule.due(slot)
+}
 
 const PYTHON =
   process.env.PYTHON_PATH ||
-  'C:/Users/Administrator/.workbuddy/binaries/python/envs/default/Scripts/python.exe'
+  (process.platform === 'win32' ? 'python' : 'python3')
 
 // PYTHON 可能是绝对路径（本机 Windows），也可能是命令名（容器里的 python3）。
 // 必须经 resolveExecutable 解析 —— 直接 existsSync('python3') 恒为 false，
@@ -60,48 +109,15 @@ const PYTHON_BIN = resolveExecutable(PYTHON)
 
 const PULL_SCRIPT =
   process.env.KDOCS_PULL_SCRIPT ||
-  'C:/Users/Administrator/Desktop/看板模板/kdocs_pull.py'
+  'scripts/kdocs_pull.py'
 
 // 抓取输出目录：优先 EXPORT_DIR（与 sync.js 同一个变量），
 // 再退回 IMPORT_WATCH_FOLDER（监控目录，本项目里与导出目录是同一个），避免两处配岔
 const EXPORT_DIR = (
   process.env.EXPORT_DIR ||
   process.env.IMPORT_WATCH_FOLDER ||
-  'C:/Users/Administrator/Desktop/应收看板-数据导出'
+  'data/exports'
 ).replace(/\\/g, '/')
-
-// ------------------------------------------------------------
-// 客户对账明细按独立周期刷新；未回款、客户开票明细每轮一起更新。
-const REPORTS_REFRESH_HOURS = Math.max(1, Number(process.env.REPORTS_REFRESH_HOURS) || 6)
-const REPORTS_STATE_FILE = path.join(
-  path.dirname(fileURLToPath(import.meta.url)),
-  '.runtime',
-  'reports-pull.json'
-)
-
-/** 距上次拉报表是否已超过间隔（没有记录时返回 true = 该拉了） */
-function reportsDue() {
-  try {
-    const t = Number(JSON.parse(readFileSync(REPORTS_STATE_FILE, 'utf8')).lastAt || 0)
-    if (!t) return true
-    return Date.now() - t >= REPORTS_REFRESH_HOURS * 3600 * 1000
-  } catch {
-    return true
-  }
-}
-
-/** 记录本次拉报表的时间；写失败只记日志，绝不影响同步结果 */
-function markReportsPulled() {
-  try {
-    mkdirSync(path.dirname(REPORTS_STATE_FILE), { recursive: true })
-    writeFileSync(
-      REPORTS_STATE_FILE,
-      JSON.stringify({ lastAt: Date.now(), at: new Date().toISOString() }, null, 2)
-    )
-  } catch (e) {
-    errLog('记录报表拉取时间失败（不影响同步）: ' + e.message)
-  }
-}
 
 // ------------------------------------------------------------
 // 工具函数
@@ -130,9 +146,8 @@ function errLog(...args) {
   if (runLines.length < 400) runLines.push(args.join(' '))
 }
 
-/** 调用 kdocs_pull.py 抓取数据，返回 { ok: boolean }
- *  withReports=false 只跳过客户对账明细 */
-function pull(withReports = true) {
+/** 每轮按相同的数据源清单抓取并入库。 */
+function pull(sources) {
   return new Promise((resolve) => {
     if (!existsSync(PULL_SCRIPT)) {
       errLog('kdocs_pull.py 不存在: ' + PULL_SCRIPT)
@@ -146,10 +161,8 @@ function pull(withReports = true) {
     }
 
     // 仅抓取本轮约定的表，避免外部脚本增加其他表后被自动拉取。
-    const args = [PULL_SCRIPT, ...(withReports ? syncSources : regularSources).map((source) => source.kdocsName)]
-    log(withReports
-      ? '开始从金山文档拉取数据（含客户对账明细）...'
-      : `开始从金山文档拉取数据（未回款与客户开票一起更新，客户对账明细每 ${REPORTS_REFRESH_HOURS} 小时刷新一次）...`)
+    const args = [PULL_SCRIPT, ...sources.map(source => source.kdocsName)]
+    log('开始从金山文档拉取 ' + sources.length + ' 张表…')
     const child = spawn(PYTHON_BIN, args, {
       stdio: ['ignore', 'pipe', 'pipe'],
     })
@@ -208,7 +221,9 @@ function pull(withReports = true) {
  *   'skipped' —— 被同步锁挡住（网页端手动同步正在跑），**不该重试**，
  *                否则会和正在跑的那次打架
  */
-async function runSyncTick() {
+async function runSyncTick(slot) {
+  const sources = await dueSources(slot)
+  if (!sources.length) return 'ok'
   // 与网页端「立即同步」共用同一把锁（数据库层面原子互斥），避免两边同时写库
   const lock = await acquireSyncLock({ trigger: 'scheduler' })
   if (!lock.ok) {
@@ -222,8 +237,6 @@ async function runSyncTick() {
   let results = []
   let message = ''
   try {
-    const withReports = reportsDue()
-    const specs = withReports ? syncSources : regularSources
     // 🔴 2026-11-19 内存闸门：可用内存极低时不启动 Python 拉数（保护性措施）。
     //   ⚠️ 说明：exit=3221225786 的真因**不是**内存不足（是进程被终止信号杀死），
     //   但这个闸门本身无害 —— 真的只剩几百 MB 时，拉数也容易出别的岔子。
@@ -232,14 +245,15 @@ async function runSyncTick() {
     if (freeMB < SYNC_MIN_FREE_MEM_MB) {
       message = `定时同步：系统可用内存仅 ${freeMB} MB（阈值 ${SYNC_MIN_FREE_MEM_MB} MB），本轮跳过抓取，等内存缓和后自动恢复`
       log(message)
-      results = specs.map(({ key, label }) => ({ key, label, status: 'skipped', reason: '可用内存不足' }))
+      results = sources.map(({ key, label }) => ({ key, label, status: 'skipped', reason: '可用内存不足' }))
       return 'failed'
     }
 
     results = await runSourceBatch({
-      pool, sources: specs, dir: EXPORT_DIR, pull: () => pull(withReports), log,
+      pool, sources, dir: EXPORT_DIR, pull, log,
     })
     const updated = new Set(results.filter((row) => row.status === 'updated').map((row) => row.key))
+    sourceSchedule.completed(slot, results)
     const summary = summarizeResults(results)
     okAll = summary.ok
     shouldRetry = summary.retry
@@ -253,7 +267,6 @@ async function runSyncTick() {
         errLog('  ⚠ 回款备注自动标注失败: ' + noteErr.message)
       }
     }
-    if (withReports && updated.has('customer_recon')) markReportsPulled()
 
     if (updated.has('billed_unpaid') || updated.has('shipped_uninvoiced')) {
       try {
@@ -264,8 +277,7 @@ async function runSyncTick() {
       }
     }
 
-    message = '定时同步完成，' + summary.message +
-      (withReports ? '' : `（客户对账明细每 ${REPORTS_REFRESH_HOURS} 小时刷新）`)
+    message = '定时同步完成，' + summary.message + '（' + sources.map(s => s.label).join('、') + '）'
     log(message)
   } catch (syncErr) {
     message = '定时同步异常：' + syncErr.message
@@ -294,9 +306,9 @@ async function runSyncTick() {
  * 都保证备份被执行 —— 所以放在外层的 finally 里，而不是 runSyncTick 内部。
  * 备份失败只记日志，绝不影响同步结果。
  */
-async function tick() {
+async function tick(slot) {
   try {
-    return await runSyncTick()
+    return await runSyncTick(slot)
   } finally {
     await dailyBackup()
     await dailyCleanup()
@@ -361,29 +373,17 @@ export function startScheduler() {
     return
   }
 
-  log('定时轮询已启动：每 ' + INTERVAL_MIN + ' 分钟拉取并导入一次')
+  log(`定时轮询已启动：已开票未回款与客户开票明细每 ${INVOICE_INTERVAL_MIN} 分钟，未开票与客户平台每 ${INTERVAL_MIN} 分钟，客户对账明细每 ${RECON_HOURS} 小时`)
   log('  Python:  ' + PYTHON)
   log('  脚本:    ' + PULL_SCRIPT)
   log('  导出目录: ' + EXPORT_DIR)
 
-  // 启动时立即执行一次，把当前已有的文件也导入
-  schedule(0, 'startup')
+  // 启动时检查每组的上次更新时间。
+  schedule(0, 'startup', performance.now() + INTERVAL_MS)
 }
 
 // ------------------------------------------------------------
-// 调度循环（2026-09-30 重写：失败后短间隔重试）
-//
-// 为什么不用 setInterval：
-//   原来「启动即跑一次 + setInterval(60min)」，如果启动那次失败（最常见的是
-//   开机后网络还没就绪 —— 实测 09:04 开机、09:05 就跑，报「连不上服务」），
-//   就得**干等 60 分钟**才重试。而这类失败往往十几秒后自己就好了。
-//
-// 现在的行为：
-//   成功 / 被锁跳过 → 回到正常周期 INTERVAL_MIN
-//   失败            → 按 RETRY_DELAYS 依次短间隔重试，用完后回正常周期
-//
-// 用递归 setTimeout 而不是 setInterval，是为了让「下一次的间隔」可以由本轮结果决定。
-// ------------------------------------------------------------
+// 定时任务串行执行，短间隔重试不推迟下一轮正常取数。
 
 /**
  * 失败后的重试间隔（毫秒）。默认 2 分钟 → 5 分钟 → 15 分钟。
@@ -426,6 +426,21 @@ export function computeNextDelay(result, retryIdx, intervalMs = INTERVAL_MS, ret
   return { delayMs: intervalMs, nextRetryIdx: 0, reason: '重试用尽，回正常周期' }
 }
 
+// 按开始时间保持固定节拍，长任务错过的轮次不补跑，避免并发或连续重抓。
+export function scheduleAfterTick(result, index, nextRegularAt, now, intervalMs = INTERVAL_MS, retries = RETRY_DELAYS) {
+  if (nextRegularAt <= now) {
+    nextRegularAt += (Math.floor((now - nextRegularAt) / intervalMs) + 1) * intervalMs
+  }
+  const next = computeNextDelay(result, index, intervalMs, retries)
+  if (result === 'failed' && next.nextRetryIdx && now + next.delayMs < nextRegularAt) {
+    return { ...next, nextRegularAt }
+  }
+  return {
+    delayMs: nextRegularAt - now, nextRegularAt: nextRegularAt + intervalMs, nextRetryIdx: 0,
+    reason: result === 'failed' ? '下个周期重试' : next.reason,
+  }
+}
+
 let retryIdx = 0
 let timer = null
 
@@ -439,7 +454,7 @@ function fmtDelay(ms) {
  * @param {number} delayMs 延迟
  * @param {string} why     只进控制台日志（不进网页端同步日志，避免污染同步记录）
  */
-function schedule(delayMs, why) {
+function schedule(delayMs, why, nextRegularAt) {
   if (timer) clearTimeout(timer)
   if (why && delayMs > 0) {
     notice(`下一轮：${fmtDelay(delayMs)}后（${why}）`)
@@ -447,13 +462,13 @@ function schedule(delayMs, why) {
   timer = setTimeout(async () => {
     let result = 'failed'
     try {
-      result = await tick()
+      result = await tick(Math.round(nextRegularAt - INTERVAL_MS))
     } catch (err) {
       errLog('定时拉取失败: ' + err.message)
       result = 'failed'
     }
-    const { delayMs: next, nextRetryIdx, reason } = computeNextDelay(result, retryIdx)
-    retryIdx = nextRetryIdx
-    schedule(next, reason)
+    const next = scheduleAfterTick(result, retryIdx, nextRegularAt, performance.now())
+    retryIdx = next.nextRetryIdx
+    schedule(next.delayMs, next.reason, next.nextRegularAt)
   }, delayMs)
 }

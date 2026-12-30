@@ -71,6 +71,8 @@ request.interceptors.response.use(
     //    4xx 和其余 5xx 是服务端明确表态，不重试。
     // ------------------------------------------------------------
     const cfg = error.config
+    // 页面离开、清空查询或切换单据时的取消，无需重试或提示网络错误。
+    if (axios.isCancel(error) || cfg?.signal?.aborted) return Promise.reject(error)
     const status = error.response?.status
     const edgeDown = EDGE_STATUS.has(status)
     const transient =
@@ -86,7 +88,16 @@ request.interceptors.response.use(
     if (isGet && transient && tried < 3) {
       cfg.__retryCount = tried + 1
       const wait = [1000, 3000, 6000][tried] ?? 6000
-      await new Promise((r) => setTimeout(r, wait))
+      await new Promise(resolve => {
+        const timer = setTimeout(finish, wait)
+        function finish() {
+          clearTimeout(timer)
+          cfg.signal?.removeEventListener('abort', finish)
+          resolve()
+        }
+        cfg.signal?.addEventListener('abort', finish, { once: true })
+      })
+      if (cfg.signal?.aborted) return Promise.reject(new axios.CanceledError(null, cfg))
       return request(cfg)
     }
 

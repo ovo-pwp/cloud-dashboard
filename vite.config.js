@@ -1,6 +1,8 @@
 import vue from '@vitejs/plugin-vue'
-import { defineConfig } from 'vite'
+import { defineConfig, loadEnv } from 'vite'
 import path from 'path'
+
+const env = loadEnv('development', process.cwd(), 'VITE_')
 
 export default defineConfig({
   plugins: [vue()],
@@ -21,7 +23,7 @@ export default defineConfig({
     proxy: {
       // 前端请求 /api/* 转发到后端，解决跨域
       '/api': {
-        target: process.env.VITE_API_TARGET || 'http://localhost:3000',
+        target: process.env.VITE_API_TARGET || env.VITE_API_TARGET || 'http://127.0.0.1:3000',
         changeOrigin: true,
       },
     },

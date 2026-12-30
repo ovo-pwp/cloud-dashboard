@@ -1,16 +1,4 @@
-/**
- * 人名里的多余「一」回填（2026-11-23 使用者「把那些有一的去掉一」）
- *
- * 源表把「刘洋」写成「刘一洋」、「郑鹏」写成「郑一鹏」。归一器已加规则
- * （normalizeCustomerName 第 3.5 步，只动最后一段人名），但**存量数据是按旧名字入库的**，
- * 而且「重复批跳过」机制会让新规则永远不生效 ⇒ 必须单独回填一次。
- *
- * 用法：
- *   node server/scripts/backfill-strip-yi.mjs            # 预演，只打印
- *   node server/scripts/backfill-strip-yi.mjs --apply    # 真正写库
- *
- * 🔴 只改「姓 + 一 + 1~2 字」的人名段（复用全站同一条规则），机构名（五一路支行）不动。
- */
+
 import 'dotenv/config'
 import { query, pool } from '../db/pool.js'
 import { normalizeCustomerName } from '../utils/customerName.js'

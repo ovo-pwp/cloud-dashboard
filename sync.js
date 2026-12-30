@@ -25,11 +25,11 @@ import { resolveExecutable } from './server/utils/executable.js'
 // （Windows 本机跑时用 .env 里的值即可，默认值与原来一致）
 const PY =
   process.env.PYTHON_PATH ||
-  'C:/Users/Administrator/.workbuddy/binaries/python/envs/default/Scripts/python.exe'
+  (process.platform === 'win32' ? 'python' : 'python3')
 const KDOCS_PULL =
-  process.env.KDOCS_PULL_SCRIPT || 'C:/Users/Administrator/Desktop/看板模板/kdocs_pull.py'
+  process.env.KDOCS_PULL_SCRIPT || 'scripts/kdocs_pull.py'
 const EXPORT_DIR =
-  process.env.EXPORT_DIR || process.env.IMPORT_WATCH_FOLDER || 'C:/Users/Administrator/Desktop/应收看板-数据导出'
+  process.env.EXPORT_DIR || process.env.IMPORT_WATCH_FOLDER || 'data/exports'
 
 // PY 在本机 Windows 是绝对路径，在容器里是命令名（python3）。
 // 命令名必须经 PATH 解析 —— 直接 existsSync('python3') 恒为 false，

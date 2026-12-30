@@ -1,20 +1,4 @@
-/**
- * 导出图片时该用多大尺寸。
- *
- * ⚠️ 为什么不能只看根元素：
- *   `el-table` 的**横向滚动发生在内层**（`.el-table__body-wrapper`），
- *   根元素的 `scrollWidth` 反映不出这个溢出 ⇒ 算出的宽度不够
- *   ⇒ 导出图右边被裁。而且 html-to-image 对滚动容器**只在可视宽度渲染**，
- *   被裁的部分直接没了，不是"没显示全"而是"丢了"。
- *
- *   实际症状（2026-10-10 使用者笔记本上导出）：业务员×账龄段表的
- *   「合计」列只剩前半截 —— `2,938`（本应 2,938,520.98）、合计 `6,056`（本应 6,056,615.91）。
- *   台式机屏幕宽、容器够大，所以看不到，只有笔记本（小屏或 125% 缩放）才暴露。
- *
- * 做法：把「根元素 + 全部后代」的 scrollWidth / scrollHeight 取最大值，
- *       再与 offset 值和下限比较。给足宽度后 html-to-image 会**重新按该宽度排版**，
- *       表格不再横向滚动 ⇒ 就不会被裁。
- */
+
 export function exportSize(el, { minWidth = 1200, minHeight = 800 } = {}) {
   if (!el) return { width: minWidth, height: minHeight }
 
@@ -45,16 +29,7 @@ export function exportSize(el, { minWidth = 1200, minHeight = 800 } = {}) {
  */
 export const EXPORT_PIXEL_RATIO = 3
 
-/**
- * 按画布尺寸算实际倍率：优先 {@link EXPORT_PIXEL_RATIO}，但按**总像素封顶**。
- *
- * 为什么要封顶：html-to-image 是纯前端渲染，像素数直接等于内存里的 RGBA 画布。
- * 3 倍的发货块已经是 2720 万像素（约 109 MB），再大的页面（行数再多些）
- * 就可能卡死标签页甚至崩掉。宁可自动降一档，也不能让使用者点了导出之后白等一场。
- *
- * @param width  画布宽（CSS 像素）
- * @param height 画布高（CSS 像素）
- */
+
 export function exportPixelRatio(width, height, { preferred = EXPORT_PIXEL_RATIO, maxPixels = 40e6 } = {}) {
   const area = Math.max(1, (Number(width) || 0) * (Number(height) || 0))
   const cap = Math.sqrt(maxPixels / area)
@@ -105,7 +80,6 @@ async function captureReport(el, toPng, toPngOpts, sizeOpts) {
     //   设 `width:1404px` 后外框实际是 **1444px**，若只给 1404 的画布，
     //   右侧 40px（右内边距及"右对齐"的那几个数字）会被**直接切掉**。
     //   实测（2026-10-13）：`/invoice-daily` 导出的分组小计
-    //   `+142,775.87` 只剩 `+142,775.8`，`-40,005.00` 只剩 `-40,005.0`。
     //
     //   ⇒ 撑宽之后再量一次真实外框（offsetWidth/offsetHeight 已含 padding+border）。
     const boxW = Math.ceil(el.offsetWidth) + 4

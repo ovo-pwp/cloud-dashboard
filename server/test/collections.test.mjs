@@ -12,7 +12,7 @@ import { Client } from 'pg'
 import express from 'express'
 
 const connection = process.env.TEST_DATABASE_URL
-test('催款分组、来源追溯、反馈历史与并发写入', { skip: !connection && '需配置本地 TEST_DATABASE_URL' }, async () => {
+test('催款分组、来源追溯、反馈历史与并发写入', { skip: !connection && '需配置本地 TEST_DATABASE_URL' }, async (t) => {
   const url = new URL(connection)
   assert.ok(['localhost', '127.0.0.1', '[::1]'].includes(url.hostname))
   const name = 'collection_test_' + randomBytes(8).toString('hex')
@@ -138,6 +138,64 @@ test('催款分组、来源追溯、反馈历史与并发写入', { skip: !conne
         else assert.equal(item.productLine, labels[index], item.docNo)
       }
     }
+
+    // 旧批次的模糊命中超过 2000 条，精确单号只出现在另一条线的最新批次。
+    await pool.query(`
+      INSERT INTO receivable_detail (batch_id,biz_type,doc_no,customer_name,salesperson_raw,salesperson,amount_total)
+        SELECT 3,'billed_unpaid','TRACE-' || i,'追溯样例','王','王',10 FROM generate_series(1,2050) i;
+      INSERT INTO receivable_detail (batch_id,biz_type,doc_no,customer_name,salesperson_raw,salesperson,amount_total) VALUES
+        (1,'billed_unpaid','TRACE-1','追溯样例','王','王',12.34),
+        (1,'billed_unpaid','TRACE-1','追溯样例','王','王',-1),
+        (2,'shipped_uninvoiced','TRACE','追溯样例','李','李',9),
+        (2,'shipped_uninvoiced','TRACE-1','追溯样例','李','李',5),
+        (2,'shipped_uninvoiced','X%_','特殊客户','李','李',1)
+    `)
+    const traceDoc = term => get('/trace?docNo=' + encodeURIComponent(term))
+    await t.test('精确单号优先于模糊命中，不受候选条数限制', async () => {
+      const exact = await traceDoc(' trace ')
+      assert.equal(exact.match, 'exact')
+      assert.equal(exact.series.length, 1)
+      assert.equal(exact.series[0].docNo, 'TRACE')
+      assert.equal(exact.series[0].inLatest, true)
+    })
+    await t.test('候选按业务线和单号去重，返回最新 50 条和准确总数', async () => {
+      const result = await traceDoc('追溯样例')
+      assert.equal(result.match, 'fuzzy')
+      assert.equal(result.candidatesTotal, 2052)
+      assert.equal(result.candidates.length, 50)
+      assert.equal(result.candidatesTruncated, true)
+      assert.deepEqual(result.candidates.slice(0, 3).map(c => [c.docNo, c.lastDate, c.lastAmount, c.inLatest]), [
+        ['TRACE', '2026-12-11', 9, true], ['TRACE-1', '2026-12-11', 5, true],
+        ['TRACE-1', '2026-12-10', 11.34, true],
+      ])
+    })
+    await t.test('单据分线保留跨批次变化，同批多行合计，模糊查询转义通配符', async () => {
+      const { series } = await traceDoc('TRACE-1')
+      assert.equal(series.length, 2)
+      const billed = series.find(item => item.bizType === 'billed_unpaid')
+      assert.deepEqual(billed.points.map(p => [p.amount, p.delta, p.dupRows]), [[10, null, 0], [11.34, 1.34, 2]])
+      const special = await traceDoc('%_')
+      assert.deepEqual(special.candidates.map(c => c.docNo), ['X%_'])
+      assert.equal(special.candidatesTruncated, false)
+      assert.equal((await traceDoc('未匹配')).match, 'none')
+    })
+    await t.test('数字单号保留 2000 批后的记录，最新快照状态正确', async () => {
+      await pool.query(`
+        WITH extra AS (
+          INSERT INTO import_batch (biz_type,snapshot_date)
+            SELECT 'billed_unpaid',DATE '2018-01-01' + i FROM generate_series(1,2001) i
+            RETURNING id
+        )
+        INSERT INTO receivable_detail (batch_id,biz_type,doc_no,customer_name,salesperson_raw,salesperson,amount_total)
+          SELECT id,'billed_unpaid','2000-123','历史样例','王','王',10 FROM extra
+          UNION ALL SELECT 1,'billed_unpaid','2000-123','历史样例','王','王',12
+      `)
+      const { series: [line] } = await traceDoc('2000-123')
+      assert.equal(line.points.length, 2002)
+      assert.equal(line.lastDate, '2026-12-10')
+      assert.equal(line.inLatest, true)
+      assert.equal(line.points.at(-1).delta, 2)
+    })
   } finally {
     if (server) await new Promise(resolve => server.close(resolve))
     if (pool) await pool.end()

@@ -1,12 +1,11 @@
+import 'dotenv/config'
 /**
  * 数据库连接池与查询封装
  */
 import { Pool } from 'pg'
 
 export const pool = new Pool({
-  connectionString:
-    process.env.DATABASE_URL ||
-    'postgresql://postgres:postgres@localhost:5432/cloud_dashboard',
+  connectionString: process.env.DATABASE_URL,
   max: 10,
   idleTimeoutMillis: 30000,
 })

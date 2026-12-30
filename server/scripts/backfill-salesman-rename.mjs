@@ -1,17 +1,18 @@
 /**
- * 业务员改名回填（2026-12-03 使用者「系统上把吴青改成吴雨霏」）
+ * 业务员改名回填
  *
  * 取数侧已经加了 `SALESMAN_ALIAS`，但**历史批次是按旧名入库的**，而且「重复批跳过」
  * 不会重写旧批次 ⇒ 不跑这个脚本，趋势/快照里还是旧名字。
  *
- * 用法：node server/scripts/backfill-salesman-rename.mjs [--apply]
+ * 用法：node server/scripts/backfill-salesman-rename.mjs 旧名 新名 [--apply]
  * 🔴 `receivable_detail.salesperson_raw` **不动**（那是源表原值，留着对账）。
  */
 import 'dotenv/config'
 import { query, pool } from '../db/pool.js'
 
-const FROM = process.argv[2] && !process.argv[2].startsWith('--') ? process.argv[2] : '吴青'
-const TO = process.argv[3] && !process.argv[3].startsWith('--') ? process.argv[3] : '吴雨霏'
+const FROM = process.argv[2] && !process.argv[2].startsWith('--') ? process.argv[2] : ''
+const TO = process.argv[3] && !process.argv[3].startsWith('--') ? process.argv[3] : ''
+if (!FROM || !TO) throw new Error('请明确提供旧名和新名')
 const APPLY = process.argv.includes('--apply')
 
 const TARGETS = [

@@ -13,7 +13,7 @@
     "preview": "vite preview",
     "tunnel": "node deploy/tunnel/start-tunnel.cjs",
     "api": "node server/index.js",
-    "db:init": "node server/db/init.js",
+    "db:init": "node server/db/init-handoff.mjs",
     "db:import": "node server/db/import-excel.js",
     "db:import:unpaid": "node server/db/import-excel.js billed_unpaid",
     "db:import:uninvoiced": "node server/db/import-excel.js shipped_uninvoiced",
@@ -22,12 +22,19 @@
     "test:sync": "node server/test/sync-run.test.mjs",
     "test:sync:reap": "node server/test/sync-reap.test.mjs",
     "test:scheduler": "node server/test/scheduler-retry.test.mjs",
-    "test:audit": "node server/test/audit.test.mjs",
     "test:browser": "node server/test/browser-check.test.mjs",
     "test:browser:roles": "node server/test/browser-roles.test.mjs",
-    "test": "npm run test:sync && npm run test:sync:reap && npm run test:scheduler",
+    "test": "npm run test:unit && npm run test:scheduler",
     "check:ep": "node scripts/check-ep-components.mjs",
-    "prebuild": "npm run check:ep"
+    "prebuild": "npm run check:ep",
+    "db:demo": "node server/db/seed-handoff.mjs",
+    "setup:local": "node scripts/setup-local.mjs",
+    "check:db": "node server/db/init-handoff.mjs --check",
+    "test:unit": "node --test server/test/payment-breakdown.test.mjs server/test/paymentReportNotes.test.mjs server/test/sync-sources.test.mjs server/test/trace-query.test.mjs",
+    "test:db": "node --test --test-concurrency=1 server/test/collections.test.mjs server/test/invoice-pair.test.mjs server/test/payment-notes.test.mjs server/test/uninvoiced-precision.test.mjs",
+    "verify": "npm run check:db && npm test && npm run build",
+    "demo:setup": "npm run setup:local && docker compose up -d --wait db && npm run db:init && npm run db:demo",
+    "test:audit": "node server/test/audit.test.mjs"
   },
   "dependencies": {
     "@element-plus/icons-vue": "^2.3.2",
@@ -50,5 +57,8 @@
     "@vitejs/plugin-vue": "^6.0.8",
     "concurrently": "^10.0.5",
     "vite": "^8.3.0"
+  },
+  "engines": {
+    "node": ">=22.12.0"
   }
 }

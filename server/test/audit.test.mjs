@@ -14,7 +14,9 @@ import { issueLoginToken, listUsernames, listAccounts } from '../services/syncAu
 import { checkExposureGuard } from '../services/exposureGuard.js'
 
 const BASE = `http://127.0.0.1:${process.env.PORT || 3000}`
-const H = { 'X-Auth-Token': issueLoginToken('4111', false) }
+const TEST_USER = process.env.TEST_LOGIN_USER || listAccounts().find(a => a.role === 'admin')?.username
+if (!TEST_USER || process.env.NODE_ENV === 'production') throw new Error('请在隔离的本地开发环境配置测试管理员')
+const H = { 'X-Auth-Token': issueLoginToken(TEST_USER, false) }
 
 let ok = 0
 let bad = 0
@@ -120,7 +122,7 @@ await t('GET /api/me → 登录状态、角色与有效期', async () => {
   assert.equal(status, 200)
   assert.equal(body.loginEnabled, true)
   assert.equal(body.loggedIn, true)
-  assert.equal(body.username, '4111')
+  assert.equal(body.username, TEST_USER)
   assert.equal(body.role, 'admin', '本测试用的是管理员令牌')
   assert.equal(body.roleLabel, '管理员')
   assert.ok(body.ttlHours > 0 && body.expireAt)
@@ -252,8 +254,6 @@ for (const bt of ['billed_unpaid', 'shipped_uninvoiced']) {
     assert.ok(!notFinite, `字段异常：${JSON.stringify(notFinite)}`)
 
     // ⚠️ 这里刻意**不再**断言「单档 ≤ 总额」。
-    // 源表存在负数红冲行：例 个金部-孙惠琳 有 ZX-26-990 整行 -8696.27 全落在「3 个月以上」档，
-    // 另有正数行 633.83 落在「2 个月」档 —— 于是 |over3m| 8696.27 > |total| 8062.44，
     // 但每行的「5 档之和 == 总额」依旧成立，聚合本身是对的。
     // 按 |单档| ≤ |总额| 去判会在这种正负混合的客户上误报（2026-09-21 在容器里误报过一次）。
     // 真正该核的是「接口按客户聚合的 over3m == 该客户明细逐行 over3m 之和」。
@@ -709,7 +709,6 @@ await t('本机非生产环境未配账号 → 仅告警不阻断', async () => 
 
 await t('数据库密码是 URL 安全字符（防 DATABASE_URL 被破坏）', async () => {
   // 守一个真实踩过的坑：openssl rand -base64 会产出 '/' 和 '#'，
-  // 密码被拼进 postgresql://user:pass@host/db 后 pg 抛 ERR_INVALID_URL，
   // api 容器直接起不来；'%' 则会被 URL 解码，密码静默变成另一个值报认证失败。
   const raw = process.env.DATABASE_URL || ''
   if (!raw) skip('未设置 DATABASE_URL（本机直连时不经过连接串），该断言只在容器环境生效')

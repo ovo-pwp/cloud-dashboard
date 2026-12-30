@@ -21,12 +21,17 @@
       </header>
       <dl class="figures">
         <div><dt>未回款余额（元）</dt><dd>{{ amount(report.total) }}</dd></div>
-        <div><dt>本期回款（元）</dt><dd>{{ amount(movement?.removedAmount) }}</dd></div>
+        <div>
+          <dt>当日回款（元）</dt>
+          <dd v-if="todayPayment">{{ amount(todayPayment.amount) }} <small>{{ todayPayment.count }} 笔</small></dd>
+          <dd v-else>暂不可用</dd>
+        </div>
         <div><dt>本期新增（元）</dt><dd>{{ amount(movement?.addedRealAmount) }}</dd></div>
         <div><dt>余额变化（元）</dt><dd>{{ signed(movement?.delta) }}</dd></div>
       </dl>
-      <p v-if="movement" class="caption">对比 {{ report.delta.prevDate }}。回款按上期有、本期已移出的单据估算，新增按当月新增单统计。补录 {{ amount(movement.backfilledAmount) }} 元，同单金额变化 {{ signed(movement.changedAmount) }} 元。</p>
-      <p v-else class="caption">缺少可比快照，本期变化暂不可用。</p>
+      <p class="caption">{{ paymentSource }}</p>
+      <p class="reductions">{{ reductionText }}</p>
+      <p class="caption">{{ movementCaption }}</p>
       <h2>部门账龄 <small>单位为元</small></h2>
       <div class="scroll">
         <table aria-label="部门账龄">
@@ -86,7 +91,39 @@ const formatter = new Intl.NumberFormat('zh-CN', { minimumFractionDigits: 2, max
 const amount = value => value == null ? '—' : formatter.format(value)
 const signed = value => (value > 0 ? '+' : '') + amount(value)
 const percent = value => (value * 100).toFixed(1) + '%'
-const movement = computed(() => report.value?.delta.ready ? report.value.delta.summary : null)
+const movement = computed(() => report.value?.delta?.ready ? report.value.delta.summary : null)
+const payments = computed(() => {
+  const breakdown = report.value?.delta?.paymentBreakdown
+  return breakdown?.ready && breakdown.date && breakdown.date === report.value.snapshotDate ? breakdown : null
+})
+function validPayment(total) {
+  return Number.isFinite(total?.amount) && Number.isInteger(total?.count) && total.count >= 0
+}
+const todayPayment = computed(() => {
+  const today = payments.value?.totals?.today
+  return validPayment(today) ? today : null
+})
+const paymentSource = computed(() => todayPayment.value
+  ? '当日回款按 WPS 回款日期和回款金额统计。'
+  : '数据日的 WPS 回款明细缺失或日期不符，当日回款暂不可用。')
+
+function describePayment(label, total) {
+  return validPayment(total) ? label + ' ' + amount(total.amount) + ' 元（' + total.count + ' 笔）' : label + '暂不可用'
+}
+const reductionText = computed(() => {
+  const breakdown = payments.value
+  if (!breakdown) return '上期余额减少分类暂不可用。'
+  if (!breakdown.hasPrevious) return '缺少上期快照，余额减少分类暂不可比。'
+  const { backfill, refunds, review } = breakdown.totals || {}
+  const parts = [describePayment('补录回款', backfill), describePayment('退票红冲', refunds)]
+  if (validPayment(review) && review.amount !== 0) parts.push(describePayment('其他待核对', review))
+  return '上期余额减少分类 · ' + parts.join('，') + '。'
+})
+const movementCaption = computed(() => {
+  if (!movement.value) return '本期新增与余额变化暂无可比数据。'
+  return '对比 ' + report.value.delta.prevDate + '，新增按当月新增单统计。未回款补登记 ' +
+    amount(movement.value.backfilledAmount) + ' 元，同单金额变化 ' + signed(movement.value.changedAmount) + ' 元。'
+})
 const metrics = computed(() => collectionMetrics(report.value?.records || [], days.value))
 const sales = computed(() => [...metrics.value.salespeople].sort((a, b) => b.pendingAmount - a.pendingAmount))
 const departments = computed(() => {
@@ -118,10 +155,16 @@ const clientLists = computed(() => [
 ])
 const briefText = computed(() => {
   if (!report.value) return ''
-  const lines = [report.value.snapshotDate + ' 回款简报', '已开票未回款余额 ' + amount(report.value.total) + ' 元']
+  const lines = [
+    report.value.snapshotDate + ' 回款简报',
+    '已开票未回款余额 ' + amount(report.value.total) + ' 元',
+    todayPayment.value ? describePayment('当日回款', todayPayment.value) + '。' + paymentSource.value : paymentSource.value,
+    reductionText.value,
+  ]
   if (movement.value) {
-    lines.push('较 ' + report.value.delta.prevDate + ' 变化 ' + signed(movement.value.delta) + ' 元，估算回款 ' + amount(movement.value.removedAmount) + ' 元，新增 ' + amount(movement.value.addedRealAmount) + ' 元。')
+    lines.push('本期新增 ' + amount(movement.value.addedRealAmount) + ' 元，余额变化 ' + signed(movement.value.delta) + ' 元。')
   }
+  lines.push(movementCaption.value)
   lines.push('部门余额 / 3个月以上（元）', ...departments.value.map(d => d.name + ' ' + amount(d.total) + ' / ' + amount(d.over3m)))
   lines.push('催款跟进（按正余额单据，提醒周期 ' + days.value + ' 天）',
     ...sales.value.map(s => (s.name || '未分配') + ' 填写率 ' + percent(s.coverage) + '，待跟进 ' + s.pending + ' 单，承诺逾期 ' + s.overdue + ' 单'))
@@ -145,11 +188,11 @@ async function load(silent = false) {
   try {
     const bizType = 'billed_unpaid'
     const [summary, delta, distribution, details] = await Promise.all([
-      getSummary(bizType), getLineDelta(bizType), getAgingBySalesperson(bizType), getCollectionDocuments(),
+      getSummary(bizType), getLineDelta(bizType).catch(() => null), getAgingBySalesperson(bizType), getCollectionDocuments(),
     ])
     if (!summary.hasData) throw new Error('暂无已开票未回款快照')
     const departmentBalance = distribution.records.reduce((sum, row) => sum + Math.round(Number(row.total) * 100), 0)
-    if (summary.snapshotDate !== details.snapshotDate || (delta.ready && (delta.curDate !== summary.snapshotDate ||
+    if (summary.snapshotDate !== details.snapshotDate || (delta?.ready && (delta.curDate !== summary.snapshotDate ||
       (delta.curTotal != null && Math.round(delta.curTotal * 100) !== Math.round(summary.total * 100)))) ||
       departmentBalance !== Math.round(summary.total * 100)) {
       throw new Error('快照正在更新，数据尚未对齐，请稍后刷新')
@@ -190,6 +233,7 @@ useAutoRefresh(() => {
 header { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 5px; border-bottom: 2px solid #176861; padding-bottom: 12px; }
 h1 { margin: 0; font-size: 23px; }
 header span, small, .caption, footer { color: #526c7b; font-size: 12px; font-weight: 400; }
+.reductions { margin: 8px 0; padding: 7px 10px; background: var(--raised, #edf5f4); border-radius: 5px; font-size: 13px; line-height: 1.6; }
 h2 { font-size: 15px; margin: 20px 0 8px; }
 h2 small { margin-left: 7px; }
 .figures { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); margin: 0; padding-top: 12px; }

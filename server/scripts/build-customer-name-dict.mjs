@@ -19,8 +19,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const OUT = path.resolve(__dirname, '../db/customer-name-dict.json')
 
 const DASH = /[-—–－﹣﹘―]/
-/** 姓 + 称呼：「潘姐」「秦总」「阿兴行长」 */
-// 只取「1 字姓 + 称呼」：取 2 字会贪心把机构字吃进来（「中行邕城霞姐」→「城霞姐」）
+
 const TITLE_RE = /([一-龥](经理|总监|主管|行长|主任|专员|助理|老师|师傅|博士|总裁|总经理|董事长|副行长|姐|哥|叔))$/
 /** 明显是机构后缀的词（不能当人名） */
 const ORG_TAIL = /[部行室店司组社台中心厅队厅房院苑]$/

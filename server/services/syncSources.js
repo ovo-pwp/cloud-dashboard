@@ -29,7 +29,7 @@ export const syncSources = [
   },
 ]
 
-// “未回款”和“客户开票”来自 WPS 同一张表。只有客户对账按报表周期拉取。
+// “未回款”和“客户开票”来自 WPS 同一张表。regularSources 仅供不带参数的命令行使用。
 const isInvoice = key => key === 'billed_unpaid' || key === 'customer_invoice'
 export const regularSources = syncSources.filter(({ key }) => key !== 'customer_recon')
 
@@ -52,6 +52,7 @@ export function compareDocuments(before, after) {
 // expose document numbers, notes or row data in the sync log.
 async function readDocuments(client, source, imported) {
   const params = []
+  const amount = source.key === 'shipped_uninvoiced' ? 'COALESCE(wps_amount, amount_total)' : source.amount
   let condition = ''
   if (source.table === 'receivable_detail') {
     condition = imported
@@ -66,27 +67,25 @@ async function readDocuments(client, source, imported) {
   }
   const { rows } = await client.query(
     `WITH data AS (
-       SELECT NULLIF(TRIM(${source.document}), '') AS number, ${source.amount} AS amount,
+       SELECT NULLIF(TRIM(${source.document}), '') AS number, ${amount} AS amount,
               ${source.secondAmount || '0'} AS secondary,
               md5((to_jsonb(t) - ARRAY['id','batch_id','created_at','imported_at','snapshot_date','manual_reminder'])::text) AS signature
          FROM ${source.table} t ${condition}
      )
-     SELECT number, COUNT(*)::int AS lines, SUM(amount) AS total, SUM(secondary) AS secondary,
+     SELECT number, COUNT(*)::int AS lines, ROUND(SUM(SUM(amount)) OVER (), 2) AS batch_total, SUM(secondary) AS secondary,
             md5(string_agg(signature, '' ORDER BY signature)) AS signature
        FROM data GROUP BY number`,
     params,
   )
   const documents = new Map()
   let count = 0
-  let totalCents = 0
   let secondaryCents = 0
   for (const row of rows) {
     count += row.lines
-    totalCents += Math.round(Number(row.total) * 100)
     secondaryCents += Math.round(Number(row.secondary) * 100)
     if (row.number) documents.set(row.number, row.signature)
   }
-  return { documents, count, amount: totalCents / 100, secondary: secondaryCents / 100 }
+  return { documents, count, amount: Number(rows[0]?.batch_total || 0), secondary: secondaryCents / 100 }
 }
 
 async function syncFile(pool, source, xlsxPath, snapshotDate, transaction) {

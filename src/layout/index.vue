@@ -21,7 +21,7 @@
         :default-openeds="platformRoutes.includes($route.path) ? ['customerplatform'] : []"
         @select="closeMobileMenu">
         <ElMenuItemGroup title="工作台">
-          <!-- 2026-12-18 使用者：3905（成员）隐藏「工作台首页」 -->
+          <!-- 2026-12-18 使用者：demo_member（成员）隐藏「工作台首页」 -->
           <el-menu-item v-if="isAdmin" index="/homepage">
             <el-icon><HomeFilled /></el-icon>
             <template #title>工作台首页</template>
@@ -67,7 +67,7 @@
           </el-sub-menu>
         </ElMenuItemGroup>
         <ElMenuItemGroup title="其他业务">
-          <!-- 2026-12-18 使用者：3905（成员）隐藏「财务小组件」 -->
+          <!-- 2026-12-18 使用者：demo_member（成员）隐藏「财务小组件」 -->
           <el-menu-item v-if="isAdmin" index="/widgets">
             <el-icon><Grid /></el-icon>
             <template #title>财务小组件</template>
@@ -275,7 +275,7 @@ function onBizChange(val) {
 }
 
 async function onCommand(cmd) {
-  // 免密切换：command 形如 switch:3905
+  // 免密切换：command 形如 switch:demo_member
   if (typeof cmd === 'string' && cmd.startsWith('switch:')) {
     const name = cmd.slice('switch:'.length)
     const target = listSaved().find((a) => a.u === name)

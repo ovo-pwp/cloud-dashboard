@@ -42,14 +42,14 @@ const routes = [
         path: 'homepage',
         name: 'Homepage',
         component: () => import('@/views/Homepage.vue'),
-        // 2026-12-18 使用者：3905（成员）隐藏工作台首页 ⇒ 仅管理员可进
+        // 2026-12-18 使用者：demo_member（成员）隐藏工作台首页 ⇒ 仅管理员可进
         meta: { title: '首页', roles: ['admin'] },
       },
       {
         path: 'widgets',
         name: 'Widgets',
         component: () => import('@/views/Widgets.vue'),
-        // 2026-12-18 使用者：3905（成员）隐藏财务小组件 ⇒ 仅管理员可进
+        // 2026-12-18 使用者：demo_member（成员）隐藏财务小组件 ⇒ 仅管理员可进
         meta: { title: '财务小组件', roles: ['admin'] },
       },
       { path: 'system-hub', redirect: '/homepage' },

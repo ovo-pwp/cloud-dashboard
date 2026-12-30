@@ -11,10 +11,10 @@
 import 'dotenv/config'
 import assert from 'node:assert/strict'
 
-const { computeNextDelay } = await import('../scheduler.js')
+const { computeNextDelay, scheduleAfterTick, createSourceSchedule } = await import('../scheduler.js')
 
 const MIN = 60 * 1000
-const INTERVAL = 60 * MIN              // 与 .env KDOCS_SCHEDULER_INTERVAL_MIN=60 一致
+const INTERVAL = 60 * MIN              // 保留自定义长周期的回归用例
 const RETRIES = [2 * MIN, 5 * MIN, 15 * MIN]
 
 let pass = 0
@@ -95,6 +95,52 @@ t('重试间隔严格递增（短间隔重试的意义就在于此）', () => {
 t('间隔都换算成分钟可读（防毫秒/分钟单位写混）', () => {
   const r = computeNextDelay('failed', 0, INTERVAL, RETRIES)
   assert.equal(Math.round(r.delayMs / 60000), 2)
+})
+
+t('10 分钟按启动时间计时，取数用时不叠加到周期上', () => {
+  const period = 10 * MIN
+  const next = scheduleAfterTick('ok', 0, period, 16_000, period, RETRIES)
+  assert.equal(next.delayMs, period - 16_000)
+  assert.equal(next.nextRegularAt, 2 * period)
+  assert.equal(scheduleAfterTick('ok', 0, next.nextRegularAt, period + 11_000, period).delayMs, period - 11_000)
+})
+t('失败可提前重试，不能把下个 10 分钟的任务推迟', () => {
+  const period = 10 * MIN
+  const first = scheduleAfterTick('failed', 0, period, 7_000, period, RETRIES)
+  assert.equal(first.delayMs, 2 * MIN)
+  assert.equal(first.nextRegularAt, period)
+  const retry = scheduleAfterTick('failed', 2, period, 8 * MIN, period, RETRIES)
+  assert.equal(retry.delayMs, 2 * MIN)
+  assert.equal(retry.nextRetryIdx, 0)
+})
+t('遇到手动同步或运行超时，只安排下一次，不堆积任务', () => {
+  const period = 10 * MIN
+  const skipped = scheduleAfterTick('skipped', 1, period, 200, period)
+  assert.equal(skipped.delayMs, period - 200)
+  const long = scheduleAfterTick('ok', 0, period, 22 * MIN, period)
+  assert.equal(long.delayMs, 8 * MIN)
+  assert.equal(long.nextRegularAt, 40 * MIN)
+})
+
+t('只对未回款与开票明细每 10 分钟取数，其他表仍按 1 小时和 6 小时刷新', () => {
+  const schedule = createSourceSchedule(10, 60, 6)
+  for (let minute = 0; minute <= 360; minute += 10) {
+    const sources = schedule.due(minute * MIN)
+    const expected = ['billed_unpaid', 'customer_invoice']
+    if (minute % 60 === 0) expected.push('shipped_uninvoiced', 'customer_platform_unpaid')
+    if (minute % 360 === 0) expected.push('customer_recon')
+    assert.deepEqual(sources.map(s => s.key), expected, '第 ' + minute + ' 分钟')
+    schedule.completed(minute * MIN, sources.map(({ key }) => ({
+      key, status: key === 'customer_platform_unpaid' ? 'unchanged' : 'updated',
+    })))
+  }
+})
+t('开票明细失败只重试开票组，不重复导入已更新的慢表', () => {
+  const schedule = createSourceSchedule(10, 60, 6)
+  schedule.completed(0, schedule.due(0).map(({ key }) => ({
+    key, status: key === 'customer_invoice' ? 'failed' : 'updated',
+  })))
+  assert.deepEqual(schedule.due(0).map(s => s.key), ['billed_unpaid', 'customer_invoice'])
 })
 
 console.log(`\n通过 ${pass} 项，失败 ${fail} 项\n`)

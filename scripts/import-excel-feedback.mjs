@@ -10,14 +10,15 @@
  *   · Excel 同时有「沟通回款进度」和「备注」→ 合并成一条（备注在前，短的当补充）
  *   · 客户名对不上的 → 报告出来，不硬塞
  *
- * 用法：node _import-excel-feedback.mjs [--dry-run]
+ * 用法：node scripts/import-excel-feedback.mjs <文件路径> [--apply]
  */
-import * as XLSX from 'file:///C:/Users/Administrator/Desktop/cloud-dashboard/node_modules/xlsx/xlsx.mjs'
+import XLSX from 'xlsx'
 import fs from 'node:fs'
-import { pool } from 'file:///C:/Users/Administrator/Desktop/cloud-dashboard/server/db/pool.js'
+import { pool } from '../server/db/pool.js'
 
-const XLSX_PATH = 'C:/Users/Administrator/Desktop/应收看板-数据导出/(客户欠款-按产品线)客户欠款.xlsx'
-const DRY = process.argv.includes('--dry-run')
+const XLSX_PATH = process.argv[2]
+if (!XLSX_PATH || XLSX_PATH.startsWith('--')) throw new Error('请提供反馈表路径')
+const DRY = !process.argv.includes('--apply')
 
 // 1) 读 Excel（xlsx.mjs 是浏览器版，没有 fs ⇒ 自己读 buffer 再 parse）
 const wb = XLSX.read(fs.readFileSync(XLSX_PATH), { type: 'buffer' })
@@ -73,13 +74,12 @@ for (const r of rep.rows) if (Number(r.rn) === 1) repMap.set(r.customer_name, r)
 
 /**
  * 客户名归一化：去掉所有非中文/数字字符 + 去掉常见部门后缀字。
- * 源表改过名（如「来宾农行网金王元恢」→「来宾农行网金部-王元恢」），
  * 归一后能对上。**只在唯一命中时使用**，命中多个就放弃（宁可少导也不串客户）。
  */
 function normName(s) {
   return String(s || '')
     .replace(/[^一-龥0-9A-Za-z]/g, '')
-    // 全局删掉部门/机构用字：源表改过名（「来宾农行网金王元恢」→「来宾农行网金部-王元恢」）
+
     // 中间多一个「部」也会造成不匹配 ⇒ 不能只删尾部
     .replace(/[部区科室处行店组队]/g, '')
 }

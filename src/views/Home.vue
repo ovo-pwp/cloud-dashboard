@@ -3,13 +3,13 @@
     <PageHeader :title="`${summary.bizLabel || biz.label} 概览`" :refresh-interval="30000" @freshness="freshness = $event">
       <template #meta>
         <!-- 数据日期放在标题旁边并做成标签：原来在最右边是一行 13px 浅灰小字，很容易看漏 -->
-        <el-tag v-if="summary.snapshotDate" class="snapshot-tag" type="info" effect="plain">
+        <el-tag v-if="summary.snapshotDate" class="snapshot-tag" type="info" effect="plain" disable-transitions>
           数据日期 {{ summary.snapshotDate }}
         </el-tag>
       </template>
       <RouterLink class="stat-detail-link no-export" to="/briefing">回款简报</RouterLink>
       <ReportImageActions :target="homeEl"
-        :disabled="loading || !summary.hasData" :min-width="sumCards.length > 1 ? 1630 : 1200" :min-height="800"
+        :disabled="loading || !summary.hasData" :min-width="sumCards.length > 1 ? 1630 : 1200"
         :filename="`看板_${summary.bizLabel || biz.label}_${summary.snapshotDate || ''}.png`" />
     </PageHeader>
 
@@ -113,10 +113,13 @@
             </dd>
           </div>
         </dl>
-        <div v-if="summary.prev?.snapshotDate" class="delta-note">
-          <span>较 {{ summary.prev.snapshotDate }}</span>
+        <div v-if="summary.prev?.snapshotDate || summary.roundingDifference" class="delta-note">
+          <span v-if="summary.prev?.snapshotDate">较 {{ summary.prev.snapshotDate }}</span>
           <span v-if="prevGapDays > 1">相隔 {{ prevGapDays }} 天</span>
           <span v-if="prevIdentical">四项指标持平</span>
+          <span v-if="summary.roundingDifference">
+            按 WPS 原值汇总，比逐单合计{{ summary.roundingDifference > 0 ? '多' : '少' }} {{ num(Math.abs(summary.roundingDifference)) }} 元
+          </span>
         </div>
       </section>
 
@@ -167,7 +170,8 @@
         </div>
       </el-card>
 
-      <el-card v-if="!sumCards.length && !loading && summary.hasData" shadow="never" class="block-card empty-sum">
+      <p v-if="paymentWarning && !loading" class="payment-warning" role="status">{{ paymentWarning }}</p>
+      <el-card v-if="!sumCards.length && !loading && summary.hasData && !paymentWarning" shadow="never" class="block-card empty-sum">
         <div class="empty-sum-title">今日暂无变动</div>
         <div class="empty-sum-tip">
           {{
@@ -177,12 +181,13 @@
           }}
         </div>
         <div class="empty-sum-hint">
-          如果源表刚录入，等下一轮自动同步（整点）即可；也可让管理员手动触发同步。
+          源表刚录入的数据会在下一轮同步后显示。
         </div>
       </el-card>
 
       <div v-if="sumCards.length" class="movement-grid">
-        <el-card v-for="c in sumCards" :key="c.key" shadow="never" class="block-card movement-card">
+        <el-card v-for="c in sumCards" :key="c.key" shadow="never" class="block-card movement-card"
+          :class="'movement-' + c.key">
           <template #header>
             <div class="movement-heading">
               <div class="movement-labels">
@@ -194,61 +199,77 @@
               </div>
               <p class="movement-total"><strong>{{ num(c.amt) }} 元</strong><span>{{ c.count }} 单</span></p>
             </div>
-            <p v-if="c.key === 'pay'" class="movement-basis">按两批未回款余额变化统计，补录以备注为准</p>
+            <div v-if="c.key === 'pay'" class="movement-basis">
+              <span>按 WPS 回款日期统计，补录、红冲和待核对不计入当日实收。</span>
+              <button v-if="c.rows.length" class="movement-toggle no-export" type="button"
+                :aria-pressed="showPayDocs" @click="showPayDocs = !showPayDocs">{{ showPayDocs ? '隐藏单号' : '显示单号' }}</button>
+            </div>
             <el-button v-if="c.tooMany" class="no-export" link type="primary" size="small"
               :aria-expanded="showInvoiceRows" @click="showInvoiceRows = !showInvoiceRows">
               {{ showInvoiceRows ? '收起开票明细' : '展开开票明细' }}
             </el-button>
           </template>
-          <div v-if="c.tooMany && !showInvoiceRows" class="too-many-tip">共 {{ c.groupCount }} 行明细</div>
+          <p v-if="!c.rows.length" class="movement-empty">{{ c.empty }}</p>
+          <div v-else-if="c.tooMany && !showInvoiceRows" class="too-many-tip">共 {{ c.groupCount }} 行明细</div>
           <el-table
             v-else
             :data="c.rows"
             border
             class="pay-detail"
             size="small"
-            :span-method="(p) => payNoteSpan(p, c.rows)"
             show-summary
-            :summary-method="summaryByProp"
+            :summary-method="({ columns }) => movementSummary(columns, c)"
           >
-            <el-table-column prop="salesperson" label="部门" width="100" />
-            <el-table-column prop="customer_name" label="客户" min-width="170">
-              <template #default="{ row }"><span class="movement-customer">{{ row.customer_name }}</span></template>
-            </el-table-column>
-            <el-table-column prop="amt" label="金额（元）" width="136" align="right">
-              <template #default="{ row }"><strong class="movement-amount">{{ num(row.amt) }}</strong></template>
-            </el-table-column>
-            <el-table-column prop="count" label="单数" width="56" align="right" />
-            <el-table-column v-if="c.withAging" prop="aging_category" label="账龄" width="106" />
-            <!-- 2026-10-26 逐行备注：标「这笔是补单 / 红冲 / 正常回款」等。
-                 键 = 卡片 + 部门 + 客户，存 ledger_note；**进导出图**（18:16 使用者要求）。
-                 18:20 使用者「当日新的跟当日已开票（不要备注）」⇒ 只有已开票未回款线显示，
-                 未开票线的两张卡（当日新增的未开票 / 当日已开票）不显示。 -->
-            <el-table-column v-if="current === 'billed_unpaid'" label="备注" min-width="190">
+            <el-table-column prop="salesperson" label="部门" width="86" />
+            <el-table-column prop="customer_name" label="客户" min-width="110">
               <template #default="{ row }">
+                <span class="movement-customer">{{ row.customer_name }}</span>
+                <div v-if="c.payment && showPayDocs" class="movement-docs no-export">
+                  <RouterLink v-for="doc in row.docs" :key="doc" :to="{ path: '/trace', query: { docNo: doc } }">{{ doc }}</RouterLink>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column prop="amt" label="金额（元）" width="116" align="right">
+              <template #default="{ row }">
+                <strong class="movement-amount">{{ num(row.amt) }}</strong>
+              </template>
+            </el-table-column>
+            <el-table-column prop="count" label="单数" width="48" align="right" />
+            <el-table-column v-if="c.withAging" prop="aging_category" label="账龄" :width="c.payment ? 78 : 106">
+              <template #default="{ row }">{{ c.payment ? row.aging_category.replace(/未回款$/, '') : row.aging_category }}</template>
+            </el-table-column>
+            <el-table-column v-if="current === 'billed_unpaid'" label="备注" min-width="168">
+              <template #default="{ row }">
+                <button v-if="row.notes?.length" type="button" class="receipt-notes" title="点击添加或编辑客户备注"
+                  @click="startLedgerEdit(c, row)">
+                  <span v-for="(note, index) in row.notes" :key="index" class="receipt-note" :class="'receipt-' + note.kind">
+                    {{ note.text }}
+                  </span>
+                </button>
                 <el-input
-                  v-if="editingLedgerKey === ledgerKey(c.key, row.salesperson, row.customer_name)"
+                  v-if="editingLedgerKey === editorKey(c, row)"
+                  class="no-export"
                   v-model="ledgerNoteInput"
                   size="small"
-                  placeholder="如：补录10/10回款 / 红冲"
-                  @keyup.enter="saveLedgerNote(ledgerKey(c.key, row.salesperson, row.customer_name), { cardKey: c.key, department: row.salesperson, customer: row.customer_name })"
-                  @blur="saveLedgerNote(ledgerKey(c.key, row.salesperson, row.customer_name), { cardKey: c.key, department: row.salesperson, customer: row.customer_name })"
-                  @keyup.esc="cancelLedgerEdit"
+                  autofocus
+                  placeholder="填写客户备注"
+                  @keyup.enter="saveLedgerNote(c, row)"
+                  @blur="saveLedgerNote(c, row)"
+                  @keydown.esc.stop="cancelLedgerEdit"
                 />
-                <span
-                  v-else
+                <button
+                  v-else-if="showLedgerNote(c, row)"
+                  type="button"
                   class="dept-note"
                   :class="{
-                    'no-export is-empty': !ledgerNotes[ledgerKey(c.key, row.salesperson, row.customer_name)],
-                    'is-normal': noteLevel(ledgerNotes[ledgerKey(c.key, row.salesperson, row.customer_name)]) === 'normal',
-                    'is-backfill': noteLevel(ledgerNotes[ledgerKey(c.key, row.salesperson, row.customer_name)]) === 'backfill',
-                    'is-bad': noteLevel(ledgerNotes[ledgerKey(c.key, row.salesperson, row.customer_name)]) === 'bad',
+                    'no-export is-empty': !ledgerNotes[noteKey(c, row)],
+                    'is-normal': !!ledgerNotes[noteKey(c, row)],
                   }"
-                  :title="ledgerNotes[ledgerKey(c.key, row.salesperson, row.customer_name)] || '点击填写'"
-                  @click="startLedgerEdit(ledgerKey(c.key, row.salesperson, row.customer_name))"
+                  :title="ledgerNotes[noteKey(c, row)] || '点击填写'"
+                  @click="startLedgerEdit(c, row)"
                 >
-                  {{ ledgerNotes[ledgerKey(c.key, row.salesperson, row.customer_name)] || '点击填写' }}
-                </span>
+                  {{ ledgerNotes[noteKey(c, row)] || '点击填写' }}
+                </button>
               </template>
             </el-table-column>
           </el-table>
@@ -269,6 +290,7 @@ import { useBizStore } from '@/stores/biz'
 import { useAutoRefresh } from '@/composables/useAutoRefresh'
 import { getSummary, getAgingBySalesperson, getLineDelta, getLedgerNotes, updateLedgerNote } from '@/api'
 import { reuseJson } from '@/utils/reuseJson'
+import { agingRank, isSupersededRefundNote, paymentReportRows } from '@/utils/paymentReportNotes'
 import PageHeader from '@/components/PageHeader.vue'
 import ReportImageActions from '@/components/ReportImageActions.vue'
 
@@ -279,18 +301,7 @@ const loading = ref(false)
 const homeEl = ref(null)
 const salespersonList = ref([])
 
-/**
- * `/home` 底部两张明细表的数据（2026-10-14：先加「当日回款明细」，随后使用者「新增的也加上」）。
- *
- * 🔴 **只做未回款线**（已开票未回款 tab）—— 未开票线对应的是「当日已开票 / 当日新增的已发货未开票」，
- *    使用者明确说「开票的先不要」，所以未开票页签下两张表都不渲染（`v-if="deltaDetail"`）。
- * 🔴 数据都是**推算值**：源表是「还没回款」的快照，单子结清后会消失；
- *    `removed` = 上一批有、这一批没有的单（+ 金额变小的部分）；`added` = 上一批没有的新单。
- *    两者都是**全量口径（含当月）**，与 /trend 的「当日回款 / 当日新增」同源同口径。
- * 🔴 `added` 只取**真新增**（账龄「当月」档）；补录（老单补登记）不混进来 ——
- *    使用者 10-14 明确「不要上一次表里面摸鱼出现的就爆出来」（后端已拆成 `backfilled`）。
- * 一次请求就能拿到两组，别拉两次。
- */
+// 未回款新增按快照对比，回款按同批 WPS 开票明细。
 const deltaDetail = ref(null)
 
 /**
@@ -412,7 +423,6 @@ const AGING_COLUMNS = [
 
 // 2026-10-24：**按部门聚合，一个部门一行**（使用者「销售只有一个」）。
 //   接口返回的是 (salesperson, department) 组合，同一部门可能有多个业务员
-//   （例：销售五部 既有刘晓欣 172 万、又有农立珍 3071 元，后者是代开票挂在别人名下）。
 //   现在同一部门合并成一行，金额/单数累加，「业务员」列显示该部门金额最大的那位。
 //   ⚠️ 部门合计因此是准的；「业务员」列只为标识，不代表该部门所有单都归他。
 const matrixRows = computed(() => {
@@ -464,28 +474,18 @@ const matrixRows = computed(() => {
     .sort((a, b) => b.total - a.total)
 })
 
-// 合计行：逐列求和（round2 已在上方统一定义）
+// 部门金额已取到分，未开票合计使用同批原值汇总，避免再按部门累加产生尾差。
 const matrixTotals = computed(() => {
   const totals = { total: 0, docCount: 0, over3m: 0, m3: 0, m2: 0, m1: 0, currentMonth: 0 }
   for (const row of matrixRows.value) {
     for (const key of Object.keys(totals)) totals[key] += row[key]
   }
+  if (current.value === 'shipped_uninvoiced' && summary.invoiceCount === totals.docCount) {
+    totals.total = summary.total
+    for (const { field } of AGING_COLUMNS) totals[field] = summary[field] ?? totals[field]
+  }
   return totals
 })
-
-// 2026-10-17：「当日新增明细」不再逐条列（使用者「这个就归类到一起吧」）⇒ 改走 sumCards 的汇总卡。
-// 原来配套的 detailGroups / detailSummary 已一并删除。
-
-/** 账龄老→新排名（源表文本同档多种写法，用包含判断；与全站「账龄老→新」一致） */
-function agingRank(cat) {
-  const s = String(cat || '')
-  if (/以上/.test(s)) return 0
-  if (/3个月|三个月/.test(s)) return 1
-  if (/2个月|两个月/.test(s)) return 2
-  if (/1个月|一个月/.test(s)) return 3
-  if (/当月/.test(s)) return 4
-  return 9
-}
 
 /**
  * 按「业务员 + 客户（+ 账龄）」汇总成平铺表：业务员 | 客户 | [账龄] | 张数 | 金额（元）。
@@ -509,8 +509,12 @@ function bySpCustomer(rows, opts = {}) {
     const sp = (r.department || '').trim() || '未分类'
     const cu = (r.customer_name || '').trim() || '未知客户'
     const ag = (r.aging_category || '').trim()
-    const k = JSON.stringify(withAging ? [sp, cu, ag] : [sp, cu])
-    const cur = map.get(k) || { salesperson: sp, customer_name: cu, aging_category: ag, count: 0, amt: 0 }
+    const k = JSON.stringify([sp, cu, withAging ? ag : '', r.payDate, r.reason])
+    const cur = map.get(k) || {
+      salesperson: sp, customer_name: cu, aging_category: ag, count: 0, amt: 0,
+      payDate: r.payDate, reason: r.reason, docs: [],
+    }
+    if (r.doc_no) cur.docs.push(r.doc_no)
     cur.count += 1
     cur.amt += Number(r.amt || 0)
     map.set(k, cur)
@@ -539,44 +543,52 @@ function bySpCustomer(rows, opts = {}) {
     })
 }
 
-/**
- * 底部「业务员 | 客户 | 张数 | 金额」汇总卡片（2026-10-15 使用者：「回款也是按照业务员来展现」
- * 「不是很理想按业务员来，次要是按照客户来」）。
- *   · 未回款线 ⇒ 当日新增（真新增，当月档） + 当日回款（源表里消失 / 金额变小的单）
- *   · 未开票线 ⇒ 当日新增的未开票（真新增，当月档） + **当日已开票**（开票转去未回款线，2026-10-17 加）
- * 2026-10-17 起：**四块全部走汇总**，逐条「当日新增明细」已取消（使用者「这个就归类到一起吧」）。
- */
 const MAX_SUM_ROWS = 12
 const showInvoiceRows = ref(false)
+const showPayDocs = ref(false)
+const payments = computed(() => {
+  const p = deltaDetail.value?.paymentBreakdown
+  return p?.ready && p.date === summary.snapshotDate ? p : null
+})
+const paymentWarning = computed(() => {
+  if (current.value !== 'billed_unpaid' || !summary.hasData) return ''
+  if (!payments.value) return '开票明细暂不可用或未与余额快照对齐，暂不显示回款和红冲金额。'
+  return payments.value.hasPrevious ? '' : '缺少上期快照，仅显示当日回款，暂无法核对补录和退票红冲。'
+})
 
 const sumCards = computed(() => {
   const unpaid = current.value === 'billed_unpaid'
   const added = bySpCustomer(unpaid ? deltaDetail.value?.added : uninvoicedAdded.value)
-  const removed = bySpCustomer(unpaid ? deltaDetail.value?.removed : uninvoicedRemoved.value, { withAging: true })
-  const cards = [
-    { key: unpaid ? 'pay-add' : 'uninv-add', title: unpaid ? '当日新增未回款' : '当日新增未开票', rows: added, withAging: false },
-    { key: unpaid ? 'pay' : 'uninv-inv', title: unpaid ? '当日回款' : '当日已开票', rows: removed, withAging: true },
-  ]
-  if (unpaid) cards.reverse()
-  return cards.filter((card) => card.rows.length).map((card) => ({
-    ...card,
-    count: card.rows.reduce((sum, row) => sum + row.count, 0),
+  const cards = []
+  if (unpaid && payments.value) {
+    const { amount, count } = payments.value.totals.today
+    cards.push({
+      key: 'pay', title: '当日回款', empty: '暂无当日回款', withAging: true, payment: true,
+      rows: paymentReportRows(payments.value), amt: amount, count,
+    })
+  }
+  if (added.length || (unpaid && payments.value?.hasPrevious)) {
+    cards.push({ key: unpaid ? 'pay-add' : 'uninv-add', title: unpaid ? '当日新增未回款' : '当日新增未开票',
+      rows: added, empty: '暂无新增未回款' })
+  }
+  if (!unpaid && uninvoicedRemoved.value?.length) {
+    const rows = bySpCustomer(uninvoicedRemoved.value, { withAging: true })
+    cards.push({ key: 'uninv-inv', title: '当日已开票', rows, withAging: true,
+      groupCount: rows.length, tooMany: rows.length > MAX_SUM_ROWS })
+  }
+  return cards.map(card => card.payment ? card : {
+    ...card, count: card.rows.reduce((n, row) => n + row.count, 0),
     amt: round2(card.rows.reduce((sum, row) => sum + row.amt, 0)),
-    groupCount: card.rows.length,
-    tooMany: card.key === 'uninv-inv' && card.rows.length > MAX_SUM_ROWS,
-  }))
+  })
 })
 const movementPrevDate = ref(null)
 
-/** 汇总卡表尾合计：业务员列写「合计」，张数 / 金额 按列求和（用 col.property，不按列序猜） */
-function summaryByProp({ columns, data }) {
-  const rows = data || []
-  const count = rows.reduce((a, r) => a + Number(r.count || 0), 0)
-  const amt = rows.reduce((a, r) => a + Number(r.amt || 0), 0)
+// 表尾沿用表头统计口径，避免把补录和红冲加到本日实收。
+function movementSummary(columns, card) {
   return columns.map((col, i) => {
-    if (i === 0) return '合计'
-    if (col.property === 'count') return String(count)
-    if (col.property === 'amt') return num(round2(amt))
+    if (i === 0) return card.key === 'pay' ? '当日实收' : '合计'
+    if (col.property === 'count') return String(card.count)
+    if (col.property === 'amt') return num(card.amt)
     return ''
   })
 }
@@ -663,12 +675,13 @@ async function loadMovement(bizType) {
     const prevDate = result?.prevDate || ''
     movementPrevDate.value = prevDate || null
     if (bizType === 'billed_unpaid') {
-      deltaDetail.value = reuseJson(deltaDetail.value, { added, removed, prevDate })
+      deltaDetail.value = reuseJson(deltaDetail.value, { added, paymentBreakdown: result?.paymentBreakdown })
     } else {
       uninvoicedAdded.value = reuseJson(uninvoicedAdded.value, added)
       uninvoicedRemoved.value = reuseJson(uninvoicedRemoved.value, removed)
     }
   } catch (err) {
+    if (bizType === 'billed_unpaid') deltaDetail.value = null
     console.error('[Home] 当日明细加载失败:', err)
   }
 }
@@ -684,7 +697,17 @@ const ledgerNoteInput = ref('')
 let ledgerNoteVersion = 0
 let savingLedgerNotes = 0
 
-const ledgerKey = (cardKey, dept, customer) => `${cardKey}|${dept || ''}|${customer || ''}`
+// 分类表共用已有客户备注，付款分类独立从 WPS 读取。
+const noteKey = (card, row) => `${card.key}|${row.salesperson}|${row.customer_name}`
+// 人工备注仍按客户保存，编辑框只打开在点击的那一行。
+const editorKey = (card, row) => JSON.stringify([noteKey(card, row), row.lineKey])
+
+function showLedgerNote(card, row) {
+  if (row.firstForCustomer === false) return false
+  const note = ledgerNotes.value[noteKey(card, row)]
+  if (!note) return !row.notes?.length
+  return !card.payment || !isSupersededRefundNote(note, row, payments.value?.refunds)
+}
 
 async function loadLedgerNotes(bizType) {
   if (editingLedgerKey.value) return
@@ -692,22 +715,27 @@ async function loadLedgerNotes(bizType) {
   try {
     const r = await getLedgerNotes(bizType)
     if (version === ledgerNoteVersion && !editingLedgerKey.value) {
-      ledgerNotes.value = reuseJson(ledgerNotes.value, r.notes || {})
+      const notes = Object.fromEntries(Object.entries(r.notes || {}).filter(([key]) => r.sources?.[key] !== 'auto'))
+      ledgerNotes.value = reuseJson(ledgerNotes.value, notes)
     }
   } catch {
     // 暂时无法获取备注时继续显示当前内容。
   }
 }
 
-function startLedgerEdit(k) {
-  editingLedgerKey.value = k
+function startLedgerEdit(card, row) {
+  const k = noteKey(card, row)
+  editingLedgerKey.value = editorKey(card, row)
   ledgerNoteInput.value = ledgerNotes.value[k] || ''
 }
 
-async function saveLedgerNote(k, meta) {
-  if (editingLedgerKey.value !== k) return
+async function saveLedgerNote(card, row) {
+  const k = noteKey(card, row)
+  if (editingLedgerKey.value !== editorKey(card, row)) return
+  const meta = { cardKey: card.key, department: row.salesperson, customer: row.customer_name }
   const text = ledgerNoteInput.value
   editingLedgerKey.value = null
+  if (text.trim() === (ledgerNotes.value[k] || '')) return
   ledgerNoteVersion += 1
   savingLedgerNotes += 1
   try {
@@ -747,41 +775,6 @@ function shortReason(msg) {
   return s.slice(0, 80)
 }
 
-/**
- * 备注分三档（2026-10-30 使用者「补录的也区分开来」）：
- *   normal   正常回款  → 灰
- *   backfill 补录 / 部分回款 → 橙
- *   bad      源表删行 / 无回款记录 / 日期异常 → 红
- * 之前只做了「正常 vs 异常」两档，补录和删行同色，使用者要求分开。
- */
-function noteLevel(note) {
-  const s = String(note || '')
-  if (!s) return ''
-  if (/删行|无回款|异常|作废/.test(s)) return 'bad'
-  if (/补录|只回|差 /.test(s)) return 'backfill'
-  return 'normal'
-}
-
-/**
- * 备注列纵向合并（2026-11-23 使用者圈出截图「这里重复了，就不用写这么一大推了」）。
- *
- * 备注的键是「卡片 + 部门 + 客户」（一个客户一份说明），但回款卡按**账龄**拆行 ⇒
- * 同一客户 3 个账龄行会把同一句备注抄 3 遍，单元格被撑高好几行，看着像出了错。
- * 这里按「部门 + 客户」把备注格纵向合并：只在第一行渲染一次，其余行 rowspan=0。
- * 其它列不合并（账龄/张数/金额是逐行的真实数据，合了反而看不出来）。
- * ⚠️ 依赖 `bySpCustomer` 的排序：同一客户的行必须相邻，否则合并不成（会在中间断开，
- *    不会串到别人身上，但备注会重复）。改排序逻辑时别忘了这里。
- */
-function payNoteSpan({ row, column, rowIndex }, rows) {
-  if (column.label !== '备注') return
-  const keyOf = (r) => `${r?.salesperson || ''}\u0000${r?.customer_name || ''}`
-  const key = keyOf(row)
-  if (rowIndex > 0 && keyOf(rows[rowIndex - 1]) === key) return { rowspan: 0, colspan: 0 }
-  let span = 1
-  while (rowIndex + span < rows.length && keyOf(rows[rowIndex + span]) === key) span++
-  return { rowspan: span, colspan: 1 }
-}
-
 // 部门备注（矩阵用）— 2026-10-26 17:52 使用者澄清「不是总表」，矩阵不再显示，逻辑保留备用
 const deptNotes = ref({})
 
@@ -792,7 +785,7 @@ useAutoRefresh(loadAll)
 </script>
 
 <style scoped>
-.home { padding: 4px; }
+.home { padding: 4px; font-family: system-ui, "Microsoft YaHei", sans-serif; }
 /* 头部已交给 PageHeader 组件统一（标题字号、日期标签、右侧导出按钮位置） */
 .warn-alert { margin-bottom: 18px; }
 .warn-body { font-size: 13px; line-height: 1.9; }
@@ -839,28 +832,64 @@ useAutoRefresh(loadAll)
 
 .movement-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 792px), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, max(646px, 48%)), 1fr));
   align-items: start;
   gap: 12px;
   margin-top: 14px;
 }
+.home.is-report-capture:has(.movement-card + .movement-card) { min-width: 1630px; }
+.home.is-report-capture .movement-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.home.is-report-capture .movement-grid > :only-child { grid-column: 1 / -1; }
+.home.is-report-capture :deep(.no-export) { display: none !important; }
+.home.is-report-capture .stat-row { grid-template-columns: 1.2fr 1.2fr 1fr 0.75fr; }
+.home.is-report-capture .stat-value { font-size: 26px; }
 .movement-grid > .movement-card { min-width: 0; margin-top: 0; }
+.movement-docs { display: flex; flex-wrap: wrap; gap: 2px 9px; }
+.movement-docs a { font-size: 11px; color: var(--positive, #206962); line-height: 1.45; text-underline-offset: 2px; }
+.payment-warning { padding: 10px 14px; color: var(--caution, #8b520a); background: var(--sheet, #fff7e8); border-radius: 7px; font-size: 13px; }
+.movement-empty { color: var(--subtle, #526875); margin: 12px auto; text-align: center; font-size: 13px; }
+.movement-card .movement-total strong, .movement-card .movement-amount { color: var(--positive, #146663); }
 .movement-card :deep(.el-card__header) { padding: 10px 16px; }
 .movement-card :deep(.el-card__body) { padding: 10px 16px 14px; }
 .movement-heading, .movement-labels { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; }
 .movement-heading { justify-content: space-between; }
 .movement-heading h2 { margin: 0; font-size: 15px; }
 .movement-dates, .movement-basis { font-size: 12px; color: #526875; }
-.movement-basis { margin: 3px 0 0; }
+.movement-basis { margin-top: 3px; display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.movement-toggle { border: 0; background: transparent; font: inherit; font-size: 12px; color: var(--positive, #146663); padding: 0; cursor: pointer; }
+.movement-toggle:hover { text-decoration: underline; }
 .movement-dates { display: flex; flex-wrap: wrap; gap: 3px 8px; margin: 0; }
-.movement-total { margin: 0; display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; font-size: 12px; color: #486071; }
+.movement-total { margin: 0; display: flex; align-items: baseline; gap: 8px; font-size: 12px; white-space: nowrap; color: #486071; }
 .movement-total strong { color: #146663; font-size: 16px; font-variant-numeric: tabular-nums; }
 .movement-customer { color: #263f4d; font-weight: 600; overflow-wrap: anywhere; }
-.movement-amount { color: #146663; font-variant-numeric: tabular-nums; }
+.movement-amount { color: #146663; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .pay-detail { --el-table-header-bg-color: #eaf2f4; --el-table-header-text-color: #263f4d; --el-table-row-hover-bg-color: #f2f8f8; font-size: 12px; }
 .pay-detail :deep(.el-table__cell) { padding-block: 5px; }
-.pay-detail :deep(.cell) { line-height: 19px; padding-inline: 9px; }
-/* 部门备注单元格（2026-10-26） */
+.pay-detail :deep(.cell) { line-height: 19px; padding-inline: 7px; }
+.receipt-notes, .dept-note {
+  border: none;
+  padding: 0;
+  text-align: left;
+  font: inherit;
+  background: none;
+  cursor: pointer;
+  width: 100%;
+}
+.receipt-notes { display: grid; gap: 2px; }
+.receipt-note {
+  display: block;
+  padding: 1px 5px;
+  line-height: 1.45;
+  border-radius: 4px;
+  font-variant-numeric: tabular-nums;
+  color: var(--positive, #146663);
+  border: 1px solid color-mix(in srgb, currentColor 24%, transparent);
+  background: color-mix(in srgb, currentColor 6%, transparent);
+}
+.receipt-backfill { color: var(--caution, #90520b); }
+.receipt-refunds { color: var(--subtle, #64508f); }
+.receipt-review { color: var(--bad, #b03740); }
+.receipt-notes:hover .receipt-note { border-color: currentColor; }
 .dept-note {
   display: block;
   line-height: 1.5;
@@ -871,20 +900,9 @@ useAutoRefresh(loadAll)
   padding: 0 4px;
   border-radius: 4px;
 }
-.dept-note:hover { background: #f4f6f8; }
+.dept-note:hover { background: var(--raised, #f4f6f8); }
 .dept-note.is-empty { color: #c0c4cc; }
-/* 备注三档 —— 2026-10-30（正常/补录/删行 各一色，配合浅底色，扫一眼就能看出哪行要追） */
-.dept-note.is-normal { color: #41596a; }
-.dept-note.is-backfill {
-  color: #805310;
-  background: #fffbe6;
-  border: 1px solid #ffe58f;
-}
-.dept-note.is-bad {
-  color: #cf1322;
-  background: #fff1f0;
-  border: 1px solid #ffa39e;
-}
+.dept-note.is-normal { color: var(--el-text-color-regular); }
 
 /* 汇总卡空状态（2026-10-26） */
 /* 数据陈旧提示里的原因一行（2026-11-12） */
@@ -955,7 +973,7 @@ useAutoRefresh(loadAll)
   .card-title { font-size: 14px; }
   .card-hint { display: none; }
 
-  :deep(.el-table) { font-size: 11px; min-width: 500px; }
+  :deep(.el-table) { font-size: 11px; }
   :deep(.el-table th),
   :deep(.el-table td) { padding: 6px 4px !important; }
   .pay-detail :deep(.el-table__cell) { padding: 4px 0 !important; }

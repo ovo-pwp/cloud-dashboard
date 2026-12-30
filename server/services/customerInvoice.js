@@ -16,6 +16,8 @@ import XLSX from 'xlsx'
 import { query, pool } from '../db/pool.js'
 import { withImportTransaction } from './importTransaction.js'
 import { normalizeDept } from '../constants/dept.js'
+import { withCollectionSnapshot } from './collectionNotes.js'
+import { readPaymentBreakdown } from './paymentBreakdown.js'
 
 export const CUSTOMER_INVOICE_BIZ_TYPE = 'customer_invoice'
 export const CUSTOMER_INVOICE_OUT_NAME = '(客户开票明细表)开票回款.xlsx'
@@ -346,6 +348,10 @@ const toRecon = (r) => ({
  *      「消失」（旧人）和「新增」（新人）里 —— 这是对的，本来就是换了归属。
  */
 export async function getLineDelta({ bizType, salesperson }) {
+  return withCollectionSnapshot(client => readLineDelta(client.query.bind(client), bizType, salesperson))
+}
+
+async function readLineDelta(query, bizType, salesperson) {
   const bs = (
     await query(
       `SELECT id, to_char(snapshot_date,'YYYY-MM-DD') d, ROUND(total_amount::numeric,2)::float8 amt, row_count
@@ -353,18 +359,23 @@ export async function getLineDelta({ bizType, salesperson }) {
       [bizType]
     )
   ).rows
-  if (bs.length < 2) {
-    return { bizType, prevDate: null, curDate: bs[0]?.d || null,
-             salespersons: [], salesperson: salesperson || '',
-             added: [], removed: [], changed: [],
-             summary: { addedAmount: 0, removedAmount: 0, changedAmount: 0, delta: 0 }, ready: false }
-  }
   const [cur, prev] = bs
   // 2026-10-24 使用者「开票跟回款都按照销售战队」⇒ 多带一个 department，
   // 前端汇总卡按部门分组（原先按 salesperson 人名）。
   const cols = `doc_no, customer_name, salesperson, department, amount_total::float8 amt, aging_category`
-  const curAll = (await query(`SELECT ${cols} FROM receivable_detail WHERE batch_id=$1`, [cur.id])).rows
-  const prevAll = (await query(`SELECT ${cols} FROM receivable_detail WHERE batch_id=$1`, [prev.id])).rows
+  const rowsFor = async batch => batch
+    ? (await query(`SELECT ${cols} FROM receivable_detail WHERE batch_id=$1`, [batch.id])).rows : []
+  const curAll = await rowsFor(cur)
+  const prevAll = await rowsFor(prev)
+  const paymentBreakdown = bizType === 'billed_unpaid' ? await readPaymentBreakdown(query, {
+    batch: cur, hasPrevious: !!prev, previous: prevAll, current: curAll, salesperson,
+  }) : undefined
+  if (!prev) {
+    return { bizType, prevDate: null, curDate: cur?.d || null, curTotal: cur?.amt, paymentBreakdown,
+             salespersons: [], salesperson: salesperson || '',
+             added: [], removed: [], changed: [],
+             summary: { addedAmount: 0, removedAmount: 0, changedAmount: 0, delta: 0 }, ready: false }
+  }
 
   // 业务员候选：取**两批全量**（不加过滤），否则「本期没动的人」在下拉里会凭空消失
   const salespersons = [
@@ -406,8 +417,6 @@ export async function getLineDelta({ bizType, salesperson }) {
   //              是**源表当时漏登记、这一批才补录进来**的（俗称"摸鱼单"）
   //
   // 实测（未开票线 10-12 → 10-13）：30 张「新增」里 **23 张是补录**，
-  //   金额 380,355.88 / 410,298.67 = **92.7%** ⇒ 不拆的话「今日新增」会被补录撑大一个量级，
-  //   领导看到 41 万「今日新增」，实际今天真发生的只有 29,942.79。
   //
   // ⚠️ 判断依据用**源表自带的 `aging_category`**，不是 `doc_date` ——
   //    分档口径以源表为准（实测 42 天归「两个月」、38 天归「一个月」，按天数反推会错）。
@@ -433,6 +442,7 @@ export async function getLineDelta({ bizType, salesperson }) {
     added: addedReal,
     /** 补录：老单补登记（账龄不是「当月」档） */
     backfilled,
+    paymentBreakdown,
     removed,
     changed,
     summary: {

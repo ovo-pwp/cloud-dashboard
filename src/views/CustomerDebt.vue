@@ -179,7 +179,7 @@
       </section>
 
       <div ref="debtTable" class="debt-table" :class="{ 'fixed-left': prefs.left, 'fixed-right': prefs.right }" :style="rowWindowStyle" tabindex="0" @scroll.passive="onTableScroll">
-        <table aria-label="客户欠款明细" :aria-rowcount="filteredRows.length + 1">
+        <table aria-label="客户欠款明细" :aria-rowcount="filteredRows.length ? filteredRows.length + 2 : 2">
           <colgroup>
             <col v-for="column in tableColumns" :key="column.key" :style="{ width: column.width + 'px' }" />
           </colgroup>
@@ -251,7 +251,22 @@
               </tr>
             </template>
           </tbody>
+          <tfoot v-if="filteredRows.length">
+            <tr class="debt-total" :aria-rowindex="filteredRows.length + 2">
+              <td v-for="column in tableColumns" :key="column.key" :class="column.className"
+                :role="column.key === 'customer_name' ? 'rowheader' : undefined"
+                :title="column.key === 'customer_name' ? '出库、开票、回款和产品线金额按挂账客户去重' : filteredTotals.labels[column.key]">
+                {{ column.key === 'customer_name' ? '合计' : filteredTotals.labels[column.key] }}
+              </td>
+            </tr>
+          </tfoot>
         </table>
+      </div>
+      <div v-if="invoiceCheck && !activeFilterText && filteredRows.length === rows.length" class="invoice-check">
+        <span>WPS 已开票未回款核对</span>
+        <span>正余额 {{ num(invoiceCheck.positive) }} 元</span>
+        <span>负余额 {{ num(invoiceCheck.negative) }} 元（{{ invoiceCheck.negativeCount }} 笔）</span>
+        <strong>净额 {{ num(invoiceCheck.net) }} 元</strong>
       </div>
     </el-card>
     <CustomerTraceDrawer ref="traceDrawer" />
@@ -293,6 +308,7 @@ const savingNotes = ref(0)
 let noteVersion = 0
 const snapshotDate = ref(null)
 const snapshotDates = ref(null)
+const invoiceCheck = ref(null)
 const narrowViewport = window.matchMedia('(max-width: 768px)')
 const compactTable = ref(narrowViewport.matches)
 
@@ -448,7 +464,6 @@ function displayCustomerName(row) {
 const departmentRows = computed(() => rows.value.slice().sort((a, b) => compareDepartment(a.dept, b.dept)))
 const filteredRows = computed(() => {
   const kw = q.value.trim()
-  // 客户名搜索：忽略分隔符/空格比对 ⇒「赵国莹」「个金部赵国莹」「金部-赵国莹」都能命中
   const kwFlat = kw.replace(/[-\s—–－]/g, '')
   return departmentRows.value.filter((r) => {
     if (issuesOnly.value && !issueMap.value.has(r)) return false
@@ -567,7 +582,7 @@ const trendStroke = computed(() => {
   return t.diff > 0 ? '#cf1322' : '#389e0d'
 })
 
-/** 大额简称：12345678 → 1234.6万 */
+
 function shortNum(v) {
   const n = Number(v || 0)
   const abs = Math.abs(n)
@@ -621,18 +636,49 @@ function rowKey(row) {
   return JSON.stringify([row.customer_name, row.dept, row.salesperson])
 }
 
+// WPS 原值可能带有分以下小数。对齐十进制位数后用整数累加，只在合计时取整到分。
+function sumUninvoicedCents(rows) {
+  let total = 0n
+  let scale = 2
+  for (const row of rows) {
+    const raw = /^([+-]?\d+)(?:\.(\d+))?$/.exec(String(row.uninvoiced_raw_amount ?? '').trim())
+    const fraction = raw?.[2] || ''
+    const places = raw ? fraction.length : 2
+    const amount = raw
+      ? BigInt(raw[1] + fraction)
+      : BigInt(Math.round(Number(row.uninvoiced_amount || 0) * 100))
+    if (places > scale) {
+      total *= 10n ** BigInt(places - scale)
+      scale = places
+    }
+    total += amount * 10n ** BigInt(scale - places)
+  }
+  const unitsPerCent = 10n ** BigInt(scale - 2)
+  const half = unitsPerCent / 2n
+  return Number((total + (total < 0n ? -half : half)) / unitsPerCent)
+}
+
 const filteredTotals = computed(() => {
   let billed = 0
-  let shipped = 0
+  const shipped = sumUninvoicedCents(filteredRows.value)
   let bills = 0
   let shipments = 0
+  const customerKeys = ['ship_amount', 'invoiced_amount', 'paid_amount', ...productLineMeta.value.map(p => p.key)]
+  const cents = Object.fromEntries(customerKeys.map(key => [key, 0]))
+  const customers = new Set()
   for (const r of filteredRows.value) {
     billed += Math.round(Number(r.unpaid_amount || 0) * 100)
-    shipped += Math.round(Number(r.uninvoiced_amount || 0) * 100)
     bills += Number(r.unpaid_count || 0)
     shipments += Number(r.uninvoiced_count || 0)
+    // 欠款余额已按部门、销售拆分，出库、开票、回款和产品线仍是整户金额。
+    if (customers.has(r.customer_name)) continue
+    customers.add(r.customer_name)
+    for (const key of customerKeys) cents[key] += Math.round(Number(r[key] || 0) * 100)
   }
-  return { billed: billed / 100, shipped: shipped / 100, bills, shipments }
+  cents.unpaid_amount = billed
+  cents.uninvoiced_amount = shipped
+  const labels = Object.fromEntries(Object.entries(cents).map(([key, value]) => [key, num(value / 100)]))
+  return { billed: billed / 100, shipped: shipped / 100, bills, shipments, labels }
 })
 
 const editingIndex = computed(() => editingKey.value === null ? -1 :
@@ -769,6 +815,7 @@ async function load(silent = false) {
     }
     snapshotDate.value = d.snapshotDate || null
     snapshotDates.value = d.snapshotDates || null
+    invoiceCheck.value = d.summary?.invoiceCheck || null
     const sameBatch = !d.snapshotDates || d.snapshotDates.billed_unpaid === followup?.snapshotDate
     documents.value = sameBatch && Array.isArray(followup?.records) ? reuseJson(documents.value, followup.records) : null
     productLineMeta.value = reuseJson(productLineMeta.value, d.productLineMeta || [])
@@ -881,6 +928,8 @@ useAutoRefresh(load, 60000)
 .totals-bar { display: flex; align-items: baseline; gap: 6px 18px; flex-wrap: wrap; font-size: 12px; margin-bottom: 10px; color: #526875; font-variant-numeric: tabular-nums; }
 .totals-bar b, .totals-bar a { color: #146663; }
 .totals-bar a { margin-left: auto; text-underline-offset: 3px; }
+.invoice-check { display: flex; gap: 4px 18px; flex-wrap: wrap; margin-top: 8px; color: var(--subtle, #526875); font-size: 12px; font-variant-numeric: tabular-nums; }
+.invoice-check strong { color: var(--positive, #146663); }
 .debt-table .department-start > td { box-shadow: inset 0 1px #9db5bc; }
 .debt-table .spacer-row > td { padding: 0; border: 0; }
 .debt-table th.debt-balance { background: #dcecea; }
@@ -897,6 +946,18 @@ useAutoRefresh(load, 60000)
 .debt-table.fixed-right .feedback-col { right: 0; border-left: 1px solid #e4eaee; }
 .debt-table td.customer-col, .debt-table td.feedback-col { z-index: 1; background: #fff; }
 .debt-table th.customer-col, .debt-table th.feedback-col { z-index: 3; }
+.debt-table tfoot .debt-total > td {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  height: var(--debt-row-height);
+  background: var(--raised, #eaf1f3);
+  color: var(--copy, #283e4b);
+  border-top: 1px solid var(--hairline, #b7ced4);
+  font-weight: 650;
+}
+.debt-table tfoot .debt-total > .amount-col { padding-inline: 4px; }
+.debt-table tfoot .debt-total > :is(.customer-col, .feedback-col) { z-index: 3; }
 .card-head {
   display: flex;
   align-items: center;
@@ -1002,7 +1063,8 @@ button.fb-state { cursor: pointer; }
   .block-card :deep(.el-card__header), .block-card :deep(.el-card__body) { padding: 9px; }
   .card-head { gap: 6px 10px; }
   .filters .customer-search { width: min(145px, 100%); }
-  .debt-table.fixed-left td.customer-col { position: static; }
+  .debt-table.fixed-left tbody td.customer-col { position: static; }
+  .debt-table.fixed-left tfoot td.customer-col { left: auto; }
   .debt-table.fixed-left th.customer-col { left: auto; z-index: 2; }
   .fb-tag { display: none; }
 }

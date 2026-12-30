@@ -1,17 +1,5 @@
 <template>
-  <!--
-    「单号追溯」独立页（2026-10-12，使用者要求）
 
-    为什么要有这一页：
-      明细页的搜索框只能搜**最新批**（后端 `batch_id = 当前批`），
-      而「查一笔账」要查的往往正是**已经从源表消失**的单（结清 / 删单 / 改数 / 挪到另一条线）。
-      实测：`2026-550` 已消失 ⇒ 明细页两条线都搜不到（0 条）。
-
-      这一页跨**全部历史批次**查一个单号，把快照按日期连成时间线，
-      并直接告诉你「首次出现 / 最后一次出现 / 当前最新批还在不在」。
-
-    ⚠️ 纯只读新页，不改动任何既有页面与口径。
-  -->
   <div class="container">
     <PageHeader
       title="单号追溯"
@@ -21,18 +9,19 @@
     <div class="trace-bar">
       <el-input
         v-model="docNo"
-        placeholder="输入客户名称或单据编号（合同执行编号 / 报账方案编号），如 农行区分行私银部陈诚"
+        placeholder="输入客户名称或单据编号（合同执行编号 / 报账方案编号），如 演示客户甲"
         clearable
         style="max-width: 440px"
         @keyup.enter="run"
-        @clear="reset"
+        @input="reset"
       />
       <el-button type="primary" :loading="loading" @click="run">查询</el-button>
       <span class="trace-tip">客户名 / 单号记不全可以只输一部分，会给出候选</span>
     </div>
 
-    <!-- 还没查 -->
-    <el-empty v-if="!queried" description="输入客户名称或单据编号（合同执行编号 / 报账方案编号）后点「查询」" :image-size="80" />
+    <p v-if="loading" role="status" class="trace-tip">正在查询单据…</p>
+    <p v-else-if="failed" role="alert">未能读取单据，请重新查询。</p>
+    <el-empty v-else-if="!res" description="输入客户名称或单据编号（合同执行编号 / 报账方案编号）后点「查询」" :image-size="80" />
 
     <!-- 查不到 -->
     <el-empty v-else-if="res.match === 'none'" :image-size="80">
@@ -152,18 +141,20 @@
 </template>
 
 <script setup>
-import { ref, reactive, watch } from 'vue'
+import { ref, watch } from 'vue'
+import { useTraceQuery } from '@/composables/useTraceQuery'
 import { useRoute } from 'vue-router'
 import { ElMessage, ElTable, ElTableColumn } from 'element-plus'
 import request from '@/api/request'
 import PageHeader from '@/components/PageHeader.vue'
 
 const docNo = ref('')
-const loading = ref(false)
-const queried = ref(false)
-const res = reactive({ query: '', match: 'none', series: [], candidates: [], candidatesTotal: 0, candidatesTruncated: false })
+const { result: res, loading, failed, load, reset } = useTraceQuery((key, signal) =>
+  request.get('/trace', { params: { docNo: key }, signal })
+)
 
-const fmt = (n) => Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+const amountFormat = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+const fmt = n => amountFormat.format(Number(n || 0))
 const fmtSigned = (n) => {
   const v = Number(n || 0)
   if (Math.abs(v) < 0.005) return '0.00'
@@ -172,52 +163,26 @@ const fmtSigned = (n) => {
 /** 沿用国内口径：增加=红、减少=绿 */
 const cls = (n) => (Number(n || 0) > 0 ? 'red' : Number(n || 0) < 0 ? 'green' : 'trace-muted')
 
-async function query(kw) {
-  const q = String(kw ?? '').trim()
-  if (!q) {
+function run() {
+  const key = String(docNo.value ?? '').trim()
+  if (!key) {
+    reset()
     ElMessage.warning('请先输入客户名称或单据编号')
     return
   }
-  loading.value = true
-  try {
-    const d = await request.get('/trace', { params: { docNo: q } })
-    res.query = d.query || q
-    res.match = d.match || 'none'
-    res.series = d.series || []
-    res.candidates = d.candidates || []
-    res.candidatesTotal = d.candidatesTotal || 0
-    res.candidatesTruncated = !!d.candidatesTruncated
-    queried.value = true
-  } catch (err) {
-    console.error('[单号追溯] 查询失败:', err)
-    ElMessage.error('查询失败，请稍后重试')
-  } finally {
-    loading.value = false
-  }
-}
-
-function run() {
-  query(docNo.value)
+  load(key)
 }
 
 const route = useRoute()
 watch(() => route.query.docNo, (value) => {
-  if (typeof value === 'string' && value.trim()) {
-    docNo.value = value
-    run()
-  }
+  docNo.value = typeof value === 'string' ? value : ''
+  if (docNo.value.trim()) run()
+  else reset()
 }, { immediate: true })
 
 function onPick(row) {
   docNo.value = row.docNo
-  query(row.docNo)
-}
-
-function reset() {
-  queried.value = false
-  res.match = 'none'
-  res.series = []
-  res.candidates = []
+  run()
 }
 </script>
 

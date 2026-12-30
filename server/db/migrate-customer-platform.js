@@ -11,10 +11,10 @@ import { Pool } from 'pg'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 
+if (!process.env.DATABASE_URL) throw new Error('请先配置 DATABASE_URL')
 const pool = new Pool({
   connectionString:
-    process.env.DATABASE_URL ||
-    'postgresql://postgres:postgres@localhost:5432/cloud_dashboard',
+    process.env.DATABASE_URL,
 })
 
 const MARKER = '-- 客户平台未回款（订单级明细，独立数据源）'
