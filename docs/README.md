@@ -1,6 +1,6 @@
 # 界面预览
 
-[仓库首页](../README.md) · [快速开始](快速开始.md) · [业务与维护](业务与维护.md) · [部署指南](配置与部署.md) · [交接检查表](交接检查表.md)
+[仓库首页](../README.md) · [启动](快速开始.md) · [业务规则](业务与维护.md) · [部署](配置与部署.md) · [交接](交接检查表.md)
 
 以下截图使用虚构的客户、单据和演示跟进记录。点击图片查看原图。
 
@@ -31,10 +31,10 @@
 
 ## 代码位置
 
-| 功能 | 页面 | 相关逻辑 |
-| --- | --- | --- |
-| 数据总览 | [Home.vue](../src/views/Home.vue) | [回款分类](../server/services/paymentBreakdown.js) |
-| 客户欠款 | [CustomerDebt.vue](../src/views/CustomerDebt.vue) | [客户追溯](../server/services/customerTrace.js) |
-| 催款跟进 | [CollectionOverview.vue](../src/views/CollectionOverview.vue) | [跟进指标](../src/utils/collectionMetrics.js) |
-| 单号追溯 | [TraceDoc.vue](../src/views/TraceDoc.vue) | [查询逻辑](../src/composables/useTraceQuery.js) |
-| 回款简报 | [Briefing.vue](../src/views/Briefing.vue) | [图片导出](../src/components/ReportImageActions.vue) |
+| 页面源码 | 相关逻辑 |
+| --- | --- |
+| [数据总览](../src/views/Home.vue "Home.vue") | [回款分类](../server/services/paymentBreakdown.js) |
+| [客户欠款](../src/views/CustomerDebt.vue "CustomerDebt.vue") | [客户追溯](../server/services/customerTrace.js) |
+| [催款跟进](../src/views/CollectionOverview.vue "CollectionOverview.vue") | [跟进指标](../src/utils/collectionMetrics.js) |
+| [单号追溯](../src/views/TraceDoc.vue "TraceDoc.vue") | [查询逻辑](../src/composables/useTraceQuery.js) |
+| [回款简报](../src/views/Briefing.vue "Briefing.vue") | [图片导出](../src/components/ReportImageActions.vue) |

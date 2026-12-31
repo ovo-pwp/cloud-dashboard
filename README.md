@@ -2,11 +2,11 @@
 
 <img src="docs/assets/cover.svg" alt="云端看板 · 应收回款工作台" width="100%">
 
-**[快速启动](#第一次运行)**　·　[界面预览](docs/README.md)　·　[在线编辑](https://github.dev/ovo-pwp/cloud-dashboard)　·　[部署指南](docs/配置与部署.md)　·　[下载源码](https://github.com/ovo-pwp/cloud-dashboard/archive/refs/heads/master.zip)
+**[快速启动](#第一次运行)** · [预览](docs/README.md) · [在线编辑](https://github.dev/ovo-pwp/cloud-dashboard) · [部署](docs/配置与部署.md) · [下载源码](https://github.com/ovo-pwp/cloud-dashboard/archive/refs/heads/master.zip)
 
 </div>
 
-从 WPS 金山文档同步开票、发货和回款记录。财务按部门核对账龄，销售按客户跟进欠款，负责人可以追溯到原单并导出回款简报。
+云端看板从 WPS 金山文档同步开票、发货和回款记录，支持按部门核对账龄、按客户跟进欠款、追溯单据和导出简报。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/overview-dark.png">
@@ -31,18 +31,18 @@ npm run dev
 
 > **只在新开发库运行一次 `demo:setup`。** 已有配置会被保留，运行前请确认 `DATABASE_URL` 指向独立空库。再次启动只需运行 `docker compose up -d --wait db` 和 `npm run dev`。
 
-[使用本机 PostgreSQL](docs/快速开始.md#使用本机-postgresql)　·　[登录并核对演示数据](docs/快速开始.md#登录并验收)　·　[换设备继续开发](CONTRIBUTING.md)
+[本机 PostgreSQL](docs/快速开始.md#使用本机-postgresql) · [演示验收](docs/快速开始.md#登录并验收) · [换设备开发](CONTRIBUTING.md)
 
 ## 开发与维护
 
-| 要做什么 | 从这里开始 |
+| 任务 | 常用入口 |
 | --- | --- |
-| 修改页面与交互 | [页面源码](src/views) · [公共组件](src/components) · [路由](src/router/index.js) |
-| 核对金额和同步规则 | [业务口径](docs/业务与维护.md) · [五个数据源](server/services/syncSources.js) · [定时任务](server/scheduler.js) |
-| 接入 WPS 或部署服务 | [环境变量](.env.example) · [业务配置示例](config/business.example.json) · [部署手册](docs/配置与部署.md) |
-| 接手项目、提交更改 | [交接检查表](docs/交接检查表.md) · [协作指南](CONTRIBUTING.md) · [回归测试](server/test) |
+| 界面 | [页面源码](src/views) · [公共组件](src/components) · [路由](src/router/index.js) |
+| 数据 | [统计口径](docs/业务与维护.md) · [数据源](server/services/syncSources.js) · [定时任务](server/scheduler.js) |
+| 部署 | [环境变量](.env.example) · [配置示例](config/business.example.json) · [部署手册](docs/配置与部署.md) |
+| 协作 | [交接清单](docs/交接检查表.md) · [提交指南](CONTRIBUTING.md) · [测试](server/test) |
 
-运行 `npm run verify` 检查建表脚本、执行离线测试并构建前端。数据库集成测试和 Python 测试见[开发验证](docs/配置与部署.md#开发验证)。
+运行 `npm run verify` 检查建表脚本、执行离线测试并构建前端。更多测试命令见[开发验证](docs/配置与部署.md#开发验证)。
 
 ---
 
