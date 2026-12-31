@@ -4,8 +4,8 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "start": "node start.js",
-    "check": "node start.js --check",
+    "start": "node scripts/start.js",
+    "check": "node scripts/start.js --check",
     "dev": "concurrently -n web,api -c cyan,magenta \"npm:dev:web\" \"npm:dev:api\"",
     "dev:web": "vite",
     "dev:api": "node --watch server/index.js",

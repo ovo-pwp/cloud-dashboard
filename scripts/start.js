@@ -2,8 +2,8 @@
 /**
  * 一键启动 cloud-dashboard
  *
- *   node start.js          启动前后端（开发模式）
- *   node start.js --check  只做环境体检，不启动
+ *   node scripts/start.js          启动前后端（开发模式）
+ *   node scripts/start.js --check  只做环境体检，不启动
  *
  * 会依次检查：PostgreSQL 服务 → 数据库连通 → 数据是否已导入 → 依赖是否装好，
  * 全部通过后再并行拉起前端 + 后端。
@@ -13,7 +13,7 @@ import { existsSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url))
+const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const isWin = process.platform === 'win32'
 const CHECK_ONLY = process.argv.includes('--check')
 
@@ -30,7 +30,7 @@ const info = (m) => console.log(`  ${C.dim}${m}${C.reset}`)
 // 检查 1：依赖
 // ------------------------------------------------------------
 function checkDeps() {
-  if (!existsSync(path.join(__dirname, 'node_modules'))) {
+  if (!existsSync(path.join(projectRoot, 'node_modules'))) {
     bad('未安装依赖，请先执行：npm install')
     return false
   }
@@ -42,7 +42,7 @@ function checkDeps() {
 // 检查 2：.env
 // ------------------------------------------------------------
 async function checkEnv() {
-  const envPath = path.join(__dirname, '.env')
+  const envPath = path.join(projectRoot, '.env')
   if (!existsSync(envPath)) {
     if (!process.env.DATABASE_URL) throw new Error('请先生成 .env 并配置 DATABASE_URL')
   }
@@ -56,7 +56,7 @@ async function checkEnv() {
 async function checkDb() {
   let pool
   try {
-    const { pool: p } = await import('./server/db/pool.js')
+    const { pool: p } = await import('../server/db/pool.js')
     pool = p
     const r = await pool.query('SELECT version() AS v')
     const ver = String(r.rows[0].v).split(' ').slice(0, 2).join(' ')
@@ -105,7 +105,7 @@ function start() {
   console.log(`\n${C.cyan}正在启动前后端...${C.reset}\n`)
   const npm = isWin ? 'npm.cmd' : 'npm'
   const child = spawn(npm, ['run', 'dev'], {
-    cwd: __dirname,
+    cwd: projectRoot,
     stdio: 'inherit',
     shell: isWin,
   })

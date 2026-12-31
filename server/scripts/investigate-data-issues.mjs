@@ -3,7 +3,7 @@
  * 输出为 JSON，供后续决策（改源表 vs 改库）
  */
 import 'dotenv/config'
-import { query } from './server/db/pool.js'
+import { query } from '../db/pool.js'
 
 const out = {}
 

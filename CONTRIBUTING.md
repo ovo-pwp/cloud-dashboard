@@ -26,7 +26,7 @@ npm ci
 只改文档或运行离线测试，可直接执行 `npm run verify`。要验证涉及登录、金额或图表的改动，需要演示数据库。
 
 - **首次运行，使用 Docker**　启动 Docker 后运行 `npm run demo:setup`。脚本自动生成 `.env`，无需先复制空模板。它会保留已经存在的配置，建表前请确认数据库是独立的空开发库。
-- **首次运行，使用本机 PostgreSQL**　按 [README 中的方式二](README.md#第一次运行) 创建演示库。
+- **首次运行，使用本机 PostgreSQL**　按 [本机 PostgreSQL 步骤](docs/快速开始.md#使用本机-postgresql) 创建演示库。
 - **已初始化**　使用 Docker 的环境运行 `docker compose up -d --wait db`。本机已有 PostgreSQL 时，确认服务已启动即可。
 
 运行 `npm run dev`，打开 [本机工作台](http://127.0.0.1:5173)。登录口令在本机 `.env` 的 `LOGIN_USERS` 中。修改 Vue 文件会触发热更新，修改服务端代码会触发开发服务重新加载。
