@@ -6,12 +6,14 @@
 
 </div>
 
-云端看板从 WPS 金山文档同步开票、发货和回款记录，支持按部门核对账龄、按客户跟进欠款、追溯单据和导出简报。
+<p align="center">从 WPS 同步发货、开票和回款记录，按部门核对账龄，按客户跟进欠款。</p>
 
+<a href="docs/assets/overview.png" title="查看数据总览原图">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/overview-dark.png">
   <img src="docs/assets/overview.png" alt="数据总览演示：未回款余额、部门账龄、当日回款和当日新增未回款" width="100%">
 </picture>
+</a>
 
 <p align="center"><sub>演示数据　·　</sub><a href="docs/README.md#催款跟进">查看催款跟进</a>　·　<a href="docs/README.md#回款简报">查看回款简报</a></p>
 
